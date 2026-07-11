@@ -1,10 +1,11 @@
 #!/bin/bash
 # ==============================================================================
-# Local Barcode Contribution Analysis - HPCC Execution Wrapper
+# Local Barcode Contribution Analysis - Local Execution Wrapper
 # ==============================================================================
-# Purpose: Run the local barcode contribution analysis on HPCC using Singularity
+# Purpose: Run the local barcode contribution analysis on a local machine
+#          (without Singularity)
 #
-# Usage: bash code/07_Analysis/run_local_barcode_analysis.sh
+# Usage: bash code/07_Analysis/04_run_local_barcode_analysis_local.sh
 # ==============================================================================
 
 set -e  # Exit on error
@@ -13,16 +14,6 @@ set -u  # Exit on undefined variable
 # Get script directory and repository root
 script_dir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 export root="$( cd "${script_dir}/../.." && pwd )"
-
-# Source environment variables
-source "${root}/gut_contents.env"
-
-# Verify Singularity image exists
-if [ ! -f "${rimage}" ]; then
-    echo "ERROR: R Singularity image not found at ${rimage}"
-    echo "Please build the image first using the appropriate build script."
-    exit 1
-fi
 
 # Define output directory
 output_dir="${root}/output_data/07_Analysis/local_barcode_contribution"
@@ -33,20 +24,45 @@ mkdir -p "${output_dir}/figures"
 
 # Print header
 echo "═══════════════════════════════════════════════════════════════════════"
-echo "LOCAL BARCODE CONTRIBUTION ANALYSIS (HPCC Execution)"
+echo "LOCAL BARCODE CONTRIBUTION ANALYSIS (Local Execution)"
 echo "═══════════════════════════════════════════════════════════════════════"
 echo ""
 echo "Repository root: ${root}"
-echo "Singularity image: ${rimage}"
 echo "Output directory: ${output_dir}"
 echo ""
 
-# Run the analysis using Singularity
-echo "Starting analysis with Singularity..."
+# Check if R is available
+if ! command -v Rscript &> /dev/null; then
+    echo "ERROR: Rscript not found. Please install R."
+    exit 1
+fi
+
+# Check for required R packages
+echo "Checking R dependencies..."
+Rscript -e "
+required_packages <- c('tidyverse', 'qiime2R', 'scales')
+missing <- required_packages[!sapply(required_packages, requireNamespace, quietly = TRUE)]
+if (length(missing) > 0) {
+  cat(sprintf('ERROR: Missing R packages: %s\n', paste(missing, collapse = ', ')))
+  cat('Install with: install.packages(c(\"%s\"))\n', paste(missing, collapse = '\", \"'))
+  quit(status = 1)
+} else {
+  cat('✓ All required packages found\n')
+}
+"
+
+if [ $? -ne 0 ]; then
+    exit 1
+fi
+
+echo ""
+
+# Run the analysis
+echo "Starting analysis..."
 echo "─────────────────────────────────────────────────────────────────────"
 echo ""
 
-singularity exec "${rimage}" Rscript "${root}/code/07_Analysis/local_barcode_contribution_analysis.R"
+Rscript "${root}/code/07_Analysis/04_local_barcode_contribution_analysis.R"
 
 # Check exit status
 if [ $? -eq 0 ]; then

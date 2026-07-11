@@ -172,58 +172,60 @@ bash code/06_Generate_Output/02_generate_output_host_filtered.sh
 
 ### 07_Analysis
 
-Diagnostics and ecological analyses. Scripts in this directory run locally (no HPCC required for most), using system R or the R container.
+Diagnostics and ecological analyses in a single flat directory. Files are numbered by run order: diagnostics (`01`–`05`) followed by ecological analyses (`06`–`11`). Scripts run locally (no HPCC required for most), using system R or the R container.
 
-#### 01_Diagnostics
+#### Diagnostics (01–05)
 
 Quality-check analyses run after step 06.
 
-**01_Sample_Counts** — Quick local check of sample counts at each filtering stage by parsing QZA archives directly.
+**01 — Sample counts** — Quick local check of sample counts at each filtering stage by parsing QZA archives directly.
 ```bash
-bash code/07_Analysis/01_Diagnostics/01_Sample_Counts/01_diagnostic_sample_counts_local.sh
+bash code/07_Analysis/01_diagnostic_sample_counts_local.sh
 ```
 Requires `h5py` (`pip install h5py`). Alternatively, upload `.qzv` files to https://view.qiime2.org.
 
-**02_Assignment_Diagnostics** — Compares taxonomy assignment rates between PS1 and PS2 primer sets, generates diagnostic plots and a markdown report.
+**02 — Assignment diagnostics** — Compares taxonomy assignment rates between PS1 and PS2 primer sets, generates diagnostic plots and a markdown report.
 ```bash
-bash code/07_Analysis/01_Diagnostics/02_Assignment_Diagnostics/run_assignment_diagnostics_local.sh
+bash code/07_Analysis/02_run_assignment_diagnostics_local.sh
 ```
 Output: `output_data/07_Analysis/assignment_diagnostics/`
 
-**03_Filtering_Loss_Analysis** — Tracks read and feature loss at each pipeline stage to identify where samples drop out.
+**03 — Filtering-loss analysis** — Tracks read and feature loss at each pipeline stage to identify where samples drop out.
 ```bash
-bash code/07_Analysis/01_Diagnostics/03_Filtering_Loss_Analysis/run_filtering_loss_analysis_local.sh
+bash code/07_Analysis/03_run_filtering_loss_analysis_local.sh
 ```
 
-**04_Local_Barcode_Analysis** — Analyzes the contribution of Schmidt lab's local barcodes to taxonomy assignments.
+**04 — Local barcode contribution** — Analyzes the contribution of Schmidt lab's local barcodes to taxonomy assignments.
 ```bash
-bash code/07_Analysis/01_Diagnostics/04_Local_Barcode_Analysis/run_local_barcode_analysis_local.sh
+bash code/07_Analysis/04_run_local_barcode_analysis_local.sh
 # or on HPCC:
-bash code/07_Analysis/01_Diagnostics/04_Local_Barcode_Analysis/run_local_barcode_analysis.sh
+bash code/07_Analysis/04_run_local_barcode_analysis.sh
 ```
 
-**05_BLAST_Unassigned** — BLASTs high-abundance unassigned ASVs against NCBI nt to characterize what was not assigned (database gaps, non-target amplification, novel diversity). See `code/07_Analysis/01_Diagnostics/05_BLAST_unassigned/BLAST_Unassigned_README.md` for full details.
+**05 — BLAST unassigned** — BLASTs high-abundance unassigned ASVs against NCBI nt to characterize what was not assigned (database gaps, non-target amplification, novel diversity). See `code/07_Analysis/05_BLAST_Unassigned_README.md` for full details.
 ```bash
 # On HPCC — parallel submission (recommended)
-bash code/07_Analysis/01_Diagnostics/05_BLAST_unassigned/blast_unassigned_asvs.sh 100 75
-bash code/07_Analysis/01_Diagnostics/05_BLAST_unassigned/blast_unassigned_parallel_submit.sh ps1
-bash code/07_Analysis/01_Diagnostics/05_BLAST_unassigned/blast_unassigned_parallel_submit.sh ps2
-Rscript code/07_Analysis/01_Diagnostics/05_BLAST_unassigned/analyze_blast_results.R
+bash code/07_Analysis/05_blast_unassigned_asvs.sh 100 75
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
+Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
 
-#### 02_Analysis
+#### Ecological analyses (06–11)
 
-Ecological analyses and manuscript figures using phyloseq, vegan, and ggplot2. Helper functions are shared across all Rmd files via `gut_analysis_2026_helpers.R`.
+Ecological analyses and manuscript figures using phyloseq, vegan, and ggplot2. All Rmd files source `core_setup.R`, which in turn loads the shared `gut_analysis_2026_helpers.R`.
 
 Render Rmd files manually in RStudio or with `rmarkdown::render()`. Outputs go to `output_data/07_Analysis/`.
 
 | Script | Description |
 |--------|-------------|
-| `01_metadata_summary.Rmd` | Sample metadata summary tables (Word document output) |
-| `02_bale_creek_comprehensive_analysis.Rmd` | Full community dietary analysis for the Bale Creek mormyrid assemblage: alpha/beta diversity, PERMANOVA, taxonomic composition |
-| `03_pk_dietary_variation_complete.Rmd` | Dietary variation in *Paramormyrops kingsleyae*: geographic effects, individual variation, sex differences |
-| `04_pk_full_permanova_model.Rmd` | Comprehensive PERMANOVA model for *P. kingsleyae* diet composition |
-| `05_pk_simper_selectivity.Rmd` | SIMPER analysis and prey selectivity indices (Ivlev's E, Chesson's Alpha, Jacobs' D) |
+| `06_metadata_summary.Rmd` | Sample metadata summary tables (Word document output) |
+| `07_bale_creek_comprehensive_analysis.Rmd` | Full community dietary analysis for the Bale Creek mormyrid assemblage: alpha/beta diversity, PERMANOVA, taxonomic composition |
+| `08_pk_dietary_variation_complete.Rmd` | Dietary variation in *Paramormyrops kingsleyae*: geographic effects, individual variation, sex differences |
+| `09_pk_full_permanova_model.Rmd` | Comprehensive PERMANOVA model for *P. kingsleyae* diet composition |
+| `10_pk_simper_selectivity.Rmd` | SIMPER analysis and prey selectivity indices (Ivlev's E, Chesson's Alpha, Jacobs' D) |
+| `11_pk_spatial_dbmem_control.Rmd` | dbMEM spatial control for the waveform–diet effect |
+| `core_setup.R` | Shared infrastructure: loads QIIME2 data (qiime2R), builds phyloseq subsets, sets global options; sourced by every analysis Rmd |
 | `gut_analysis_2026_helpers.R` | Shared helper functions: data loading, alpha/beta diversity, SIMPER drill-down, selectivity indices, visualization utilities |
 
 ## Technical Specifications
@@ -353,12 +355,12 @@ Check SLURM logs in `output_data/slurm_logs/` for error messages.
 - Check read count filtering thresholds (`ps1_lo_thresh`, `ps2_lo_thresh`) in `gut_contents.env`
 - Review filtering logs in step 02_MergeData
 - Verify sample metadata matches SampleIDs in QIIME2 artifacts
-- Run `07_Analysis/01_Diagnostics` scripts to trace where samples are lost
+- Run the `07_Analysis` diagnostic scripts (`01`–`05`) to trace where samples are lost
 
 ### BLAST Issues
 
 - Verify HPCC BLAST database path: `ls /mnt/research/common-data/Bio/blastdb/v5/nt*`
-- See `code/07_Analysis/01_Diagnostics/05_BLAST_unassigned/BLAST_Unassigned_README.md` for full troubleshooting
+- See `code/07_Analysis/05_BLAST_Unassigned_README.md` for full troubleshooting
 
 ## Environment Setup
 

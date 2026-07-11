@@ -10,7 +10,7 @@
 
 # SLURM script to BLAST unassigned ASVs against NCBI nt database
 #
-# Usage: sbatch --export=root=/path/to/repo,PRIMERSET=ps1 blast_unassigned_submit.sb
+# Usage: sbatch --export=root=/path/to/repo,PRIMERSET=ps1 05_blast_unassigned_submit.sb
 #
 # Required environment variables:
 #   root: Path to repository root
@@ -43,7 +43,7 @@ echo ""
 # Check if input file exists
 if [ ! -f "${INPUT_FASTA}" ]; then
     echo "ERROR: Input file not found: ${INPUT_FASTA}"
-    echo "Please run blast_unassigned_asvs.sh first"
+    echo "Please run 05_blast_unassigned_asvs.sh first"
     exit 1
 fi
 

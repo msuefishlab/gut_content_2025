@@ -1,7 +1,7 @@
 #!/bin/bash
 # Main script to split FASTA and submit parallel BLAST job array
 #
-# Usage: bash blast_unassigned_parallel_submit.sh <PRIMERSET> [sequences_per_job]
+# Usage: bash 05_blast_unassigned_parallel_submit.sh <PRIMERSET> [sequences_per_job]
 #
 # Arguments:
 #   PRIMERSET: Either "ps1" or "ps2"
@@ -14,7 +14,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 # Parse arguments
 if [ $# -lt 1 ]; then
-    echo "Usage: bash blast_unassigned_parallel_submit.sh <PRIMERSET> [sequences_per_job]"
+    echo "Usage: bash 05_blast_unassigned_parallel_submit.sh <PRIMERSET> [sequences_per_job]"
     echo "  PRIMERSET: ps1 or ps2"
     echo "  sequences_per_job: Number of sequences per job (default: 5)"
     exit 1
@@ -47,7 +47,7 @@ echo ""
 # Check if input file exists
 if [ ! -f "${INPUT_FASTA}" ]; then
     echo "ERROR: Input file not found: ${INPUT_FASTA}"
-    echo "Please run blast_unassigned_asvs.sh first"
+    echo "Please run 05_blast_unassigned_asvs.sh first"
     exit 1
 fi
 
@@ -97,7 +97,7 @@ JOB_ID=$(sbatch --parsable \
     --array=1-${N_CHUNKS} \
     --output=${LOGS_DIR}/blast_${PRIMERSET}_array-%A_%a.out \
     --export=root=${root},PRIMERSET=${PRIMERSET},N_CHUNKS=${N_CHUNKS} \
-    ${root}/code/07_Analysis/blast_unassigned_array.sb)
+    ${root}/code/07_Analysis/05_blast_unassigned_array.sb)
 
 echo "Job array submitted: ${JOB_ID}"
 echo ""

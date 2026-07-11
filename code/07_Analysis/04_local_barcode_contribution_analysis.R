@@ -940,7 +940,7 @@ report_lines <- c(
   "---",
   "",
   sprintf("**Report generated:** %s", Sys.time()),
-  sprintf("**Analysis script:** `code/07_Analysis/local_barcode_contribution_analysis.R`"),
+  sprintf("**Analysis script:** `code/07_Analysis/04_local_barcode_contribution_analysis.R`"),
   ""
 )
 

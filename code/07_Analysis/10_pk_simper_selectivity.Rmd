@@ -36,7 +36,7 @@ knitr::opts_chunk$set(
 
 # Set root path and source core setup
 root <- rprojroot::find_root(".git/index")
-source(file.path(root, "code/07_Analysis/02_Analysis/core_setup.R"))
+source(file.path(root, "code/07_Analysis/core_setup.R"))
 ```
 02
 # Overview

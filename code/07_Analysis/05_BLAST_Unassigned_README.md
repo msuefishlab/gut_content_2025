@@ -12,14 +12,14 @@ The pipeline extracts high-abundance unassigned ASVs from each primer set and BL
 
 ## Scripts
 
-### 1. `blast_unassigned_asvs.sh`
+### 1. `05_blast_unassigned_asvs.sh`
 
 Extracts and prepares sequences for BLAST analysis.
 
 **Usage:**
 ```bash
 source gut_contents.env
-bash code/07_Analysis/blast_unassigned_asvs.sh [min_reads] [n_samples]
+bash code/07_Analysis/05_blast_unassigned_asvs.sh [min_reads] [n_samples]
 ```
 
 **Parameters:**
@@ -38,7 +38,7 @@ bash code/07_Analysis/blast_unassigned_asvs.sh [min_reads] [n_samples]
 - Sequences are exported from QIIME2 artifacts if not already done
 - ASV names include read counts for reference
 
-### 2a. `blast_unassigned_parallel_submit.sh` (RECOMMENDED)
+### 2a. `05_blast_unassigned_parallel_submit.sh` (RECOMMENDED)
 
 **Parallel version using SLURM job arrays for faster execution.**
 
@@ -46,8 +46,8 @@ bash code/07_Analysis/blast_unassigned_asvs.sh [min_reads] [n_samples]
 ```bash
 # On HPCC
 source gut_contents.env
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1 [sequences_per_job]
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps2 [sequences_per_job]
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1 [sequences_per_job]
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2 [sequences_per_job]
 ```
 
 **Parameters:**
@@ -75,7 +75,7 @@ bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps2 [sequences_per_job
 3. Each task BLASTs its chunk independently
 4. Final task automatically merges results and generates summary
 
-### 2b. `blast_unassigned_submit.sb` (Serial version)
+### 2b. `05_blast_unassigned_submit.sb` (Serial version)
 
 **Single-job BLAST submission (slower but simpler).**
 
@@ -84,11 +84,11 @@ bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps2 [sequences_per_job
 # On HPCC
 sbatch --export=root=/path/to/repo,PRIMERSET=ps1 \
        --output=output_data/slurm_logs/blast_ps1-%j.out \
-       code/07_Analysis/blast_unassigned_submit.sb
+       code/07_Analysis/05_blast_unassigned_submit.sb
 
 sbatch --export=root=/path/to/repo,PRIMERSET=ps2 \
        --output=output_data/slurm_logs/blast_ps2-%j.out \
-       code/07_Analysis/blast_unassigned_submit.sb
+       code/07_Analysis/05_blast_unassigned_submit.sb
 ```
 
 **Parameters:**
@@ -109,7 +109,7 @@ sbatch --export=root=/path/to/repo,PRIMERSET=ps2 \
   - `ps2_blast_results.txt`: Full BLAST output for PS2
   - `ps2_blast_summary.tsv`: Top hit per ASV for PS2
 
-### 3. `blast_unassigned_run_all.sh`
+### 3. `05_blast_unassigned_run_all.sh`
 
 Wrapper script to run the entire pipeline (prepare + submit).
 
@@ -117,22 +117,22 @@ Wrapper script to run the entire pipeline (prepare + submit).
 ```bash
 # On HPCC
 source gut_contents.env
-bash code/07_Analysis/blast_unassigned_run_all.sh [min_reads] [n_samples]
+bash code/07_Analysis/05_blast_unassigned_run_all.sh [min_reads] [n_samples]
 ```
 
 This script:
-1. Runs sequence preparation (`blast_unassigned_asvs.sh`)
+1. Runs sequence preparation (`05_blast_unassigned_asvs.sh`)
 2. Submits BLAST jobs for both primer sets
 3. Provides job IDs for monitoring
 
-### 4. `analyze_blast_results.R`
+### 4. `05_analyze_blast_results.R`
 
 R script to analyze BLAST results and generate summary statistics and visualizations.
 
 **Usage:**
 ```bash
 # After BLAST jobs complete
-Rscript code/07_Analysis/analyze_blast_results.R
+Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
 
 **Output:**
@@ -156,17 +156,17 @@ Rscript code/07_Analysis/analyze_blast_results.R
 source gut_contents.env
 
 # 2. Extract and prepare sequences
-bash code/07_Analysis/blast_unassigned_asvs.sh 100 75
+bash code/07_Analysis/05_blast_unassigned_asvs.sh 100 75
 
 # 3. Submit parallel BLAST jobs (on HPCC)
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps2
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
 
 # 4. Monitor jobs (will show array of jobs)
 squeue -u $USER
 
 # 5. Once jobs complete, analyze results
-Rscript code/07_Analysis/analyze_blast_results.R
+Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
 
 **Expected time:** Minutes to 1-2 hours (vs 12 hours for serial version)
@@ -178,13 +178,13 @@ Rscript code/07_Analysis/analyze_blast_results.R
 source gut_contents.env
 
 # 2. Run full pipeline (on HPCC)
-bash code/07_Analysis/blast_unassigned_run_all.sh
+bash code/07_Analysis/05_blast_unassigned_run_all.sh
 
 # 3. Monitor jobs
 squeue -u $USER
 
 # 4. Once jobs complete, analyze results
-Rscript code/07_Analysis/analyze_blast_results.R
+Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
 
 ### Step-by-Step (Parallel)
@@ -192,15 +192,15 @@ Rscript code/07_Analysis/analyze_blast_results.R
 ```bash
 # 1. Extract and prepare sequences
 source gut_contents.env
-bash code/07_Analysis/blast_unassigned_asvs.sh 100 75
+bash code/07_Analysis/05_blast_unassigned_asvs.sh 100 75
 
 # 2. Submit parallel BLAST jobs (on HPCC)
 # Default: 5 sequences per job
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps2
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
 
 # Or customize chunk size (e.g., 10 sequences per job)
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1 10
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1 10
 
 # 3. Check job status (array jobs show as jobID_[1-N])
 squeue -u $USER
@@ -210,7 +210,7 @@ tail -f blast_array-JOBID_TASKID.out
 
 # 5. Results are automatically merged when all tasks complete
 # 6. Analyze results
-Rscript code/07_Analysis/analyze_blast_results.R
+Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
 
 ### Step-by-Step (Serial)
@@ -218,16 +218,16 @@ Rscript code/07_Analysis/analyze_blast_results.R
 ```bash
 # 1. Extract and prepare sequences
 source gut_contents.env
-bash code/07_Analysis/blast_unassigned_asvs.sh 100 75
+bash code/07_Analysis/05_blast_unassigned_asvs.sh 100 75
 
 # 2. Submit BLAST jobs (on HPCC)
 sbatch --export=root=${root},PRIMERSET=ps1 \
        --output=output_data/slurm_logs/blast_ps1-%j.out \
-       code/07_Analysis/blast_unassigned_submit.sb
+       code/07_Analysis/05_blast_unassigned_submit.sb
 
 sbatch --export=root=${root},PRIMERSET=ps2 \
        --output=output_data/slurm_logs/blast_ps2-%j.out \
-       code/07_Analysis/blast_unassigned_submit.sb
+       code/07_Analysis/05_blast_unassigned_submit.sb
 
 # 3. Check job status
 squeue -u $USER
@@ -236,7 +236,7 @@ squeue -u $USER
 tail -f output_data/slurm_logs/blast_ps1-*.out
 
 # 5. Analyze results
-Rscript code/07_Analysis/analyze_blast_results.R
+Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
 
 ## Customization
@@ -259,13 +259,13 @@ The `sequences_per_job` parameter controls parallelization:
 
 ```bash
 # More parallelization (faster, more jobs)
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1 1
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1 1
 
 # Balanced (default, recommended for 50-100 sequences)
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1 5
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1 5
 
 # Less parallelization (fewer jobs, longer per job)
-bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1 10
+bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1 10
 ```
 
 **Guidelines:**
@@ -278,7 +278,7 @@ bash code/07_Analysis/blast_unassigned_parallel_submit.sh ps1 10
 To focus on even higher abundance ASVs (e.g., ≥500 reads):
 
 ```bash
-bash code/07_Analysis/blast_unassigned_asvs.sh 500 50
+bash code/07_Analysis/05_blast_unassigned_asvs.sh 500 50
 ```
 
 ### Change sample size
@@ -286,12 +286,12 @@ bash code/07_Analysis/blast_unassigned_asvs.sh 500 50
 To BLAST more sequences per primer set:
 
 ```bash
-bash code/07_Analysis/blast_unassigned_asvs.sh 100 150
+bash code/07_Analysis/05_blast_unassigned_asvs.sh 100 150
 ```
 
 ### Modify BLAST parameters
 
-Edit `blast_unassigned_array.sb` (parallel) or `blast_unassigned_submit.sb` (serial) to adjust:
+Edit `05_blast_unassigned_array.sb` (parallel) or `05_blast_unassigned_submit.sb` (serial) to adjust:
 - `-max_target_seqs`: Number of hits per query (default: 10)
 - `-evalue`: E-value threshold (default: 1e-5)
 - `-num_threads`: CPU threads (default: 2 for parallel, 8 for serial)
@@ -345,7 +345,7 @@ Ensure the HPCC BLAST database path is correct:
 ls /mnt/research/common-data/Bio/blastdb/v5/nt*
 ```
 
-If path changed, update `blast_unassigned_submit.sb`.
+If path changed, update `05_blast_unassigned_submit.sb`.
 
 ### Out of memory
 

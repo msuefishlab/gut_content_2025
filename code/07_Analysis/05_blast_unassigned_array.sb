@@ -9,7 +9,7 @@
 
 # SLURM array job to BLAST chunks of unassigned ASVs in parallel
 #
-# This script is called by blast_unassigned_parallel_submit.sh
+# This script is called by 05_blast_unassigned_parallel_submit.sh
 #
 # Required environment variables:
 #   root: Path to repository root

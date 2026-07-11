@@ -33,7 +33,7 @@ set.seed(123)
 root <- rprojroot::find_root(".git/index")
 
 # Source helper functions
-source(file.path(root, "code/07_Analysis/02_Analysis/gut_analysis_2026_helpers.R"))
+source(file.path(root, "code/07_Analysis/gut_analysis_2026_helpers.R"))
 
 # ============================================================================
 # COLOR PALETTES (colorblind-friendly)

@@ -7,7 +7,7 @@
 # 2. Extracts high-abundance unassigned ASVs from each primer set
 # 3. Creates FASTA files for BLAST analysis
 #
-# Usage: bash blast_unassigned_asvs.sh [min_reads] [n_samples]
+# Usage: bash 05_blast_unassigned_asvs.sh [min_reads] [n_samples]
 #   min_reads: Minimum read count to consider (default: 100)
 #   n_samples: Number of ASVs to sample per primer set (default: 75)
 
@@ -190,5 +190,5 @@ echo "Output files are in: ${BLAST_DIR}"
 echo ""
 echo "Next steps:"
 echo "1. Review the FASTA files in ${SEQ_DIR}"
-echo "2. Submit BLAST jobs using blast_unassigned_submit.sb"
+echo "2. Submit BLAST jobs using 05_blast_unassigned_submit.sb"
 echo ""

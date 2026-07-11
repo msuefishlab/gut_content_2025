@@ -7,9 +7,9 @@
 #          PS1 and PS2 primer sets (LOCAL EXECUTION)
 # ==============================================================================
 
-# Determine repository root (script is in code/07_Analysis/01_Diagnostics/02_Assignment_Diagnostics/)
+# Determine repository root (script is in code/07_Analysis/)
 script_dir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-export root="$( cd "${script_dir}/../../../.." && pwd )"
+export root="$( cd "${script_dir}/../.." && pwd )"
 
 # Create output directory
 output_dir="${root}/output_data/07_Analysis/assignment_diagnostics"
@@ -26,7 +26,7 @@ echo ""
 
 # Run R analysis script directly
 echo "Starting R analysis..."
-Rscript "${root}/code/07_Analysis/01_Diagnostics/02_Assignment_Diagnostics/assignment_diagnostics_analysis.R"
+Rscript "${root}/code/07_Analysis/02_assignment_diagnostics_analysis.R"
 
 # Check exit status
 if [ $? -eq 0 ]; then

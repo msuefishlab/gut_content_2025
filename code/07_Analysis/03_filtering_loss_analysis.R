@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# filtering_loss_analysis.R
+# 03_filtering_loss_analysis.R
 #
 # Quantify taxonomy filtering loss in gut content pipeline
 # Determines whether differential filtering rates between primer sets
