@@ -14,8 +14,8 @@
 suppressPackageStartupMessages({library(vegan)})
 options(width = 200, stringsAsFactors = FALSE)
 
-SRC <- "input_data/Copy of inverts_gabon_send_Ray.csv"
-OUT <- "dnet_normalized.csv"
+SRC <- "input_data/menu_data/Copy of inverts_gabon_send_Ray.csv"
+OUT <- "input_data/menu_data/dnet_normalized.csv"
 
 ## Toggle: exclude non-informative / unresolved records from similarity metrics?
 EXCLUDE_UNRESOLVED_FROM_METRICS <- TRUE
