@@ -54,6 +54,25 @@ singularity build mkcoinr.sif docker://jasongallant/mkcoinr:latest
 
 ## Pipeline Steps
 
+### 00_Phenotyping
+
+Measures EOD (electric organ discharge) waveform shape from raw recordings — the
+electric phenotype that the step-07 waveform–diet analyses relate to gut content.
+This is a MATLAB pipeline run **locally** (not on the HPCC).
+
+**What it does:**
+- `EOD_Analysis.m` reads `input_data/metadata/fish_id_metadata.eods.added.tsv`,
+  loads each fish's recording from `input_data/2019_EODs/`, and normalizes/averages
+  its waveforms
+- `PlotEODs.m` measures landmark features, writes a per-fish diagnostic PDF and the
+  combined `measurement_data.csv` to `output_data/EOD_Plots/`
+
+**How to run** (in MATLAB, from the repo root):
+```matlab
+EOD_Analysis   % build normalized_eods / averaged_eods
+PlotEODs       % write PDFs + output_data/EOD_Plots/measurement_data.csv
+```
+
 ### 01_Filter_And_Denoise
 
 Processes raw Illumina paired-end sequencing data through quality filtering and denoising.
@@ -214,7 +233,7 @@ bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
 Then, once the cluster has produced `ps{1,2}_blast_summary.tsv`, knit
 `code/07_Analysis/05_analyze_blast_results.Rmd` locally.
 
-#### Ecological analyses (06–11)
+#### Ecological analyses (06–12)
 
 Ecological analyses and manuscript figures using phyloseq, vegan, and ggplot2. All Rmd files source `core_setup.R`, which in turn loads the shared `gut_analysis_2026_helpers.R`.
 
@@ -228,6 +247,7 @@ Render Rmd files manually in RStudio or with `rmarkdown::render()`. Outputs go t
 | `09_pk_full_permanova_model.Rmd` | Comprehensive PERMANOVA model for *P. kingsleyae* diet composition |
 | `10_pk_simper_selectivity.Rmd` | SIMPER analysis and prey selectivity indices (Ivlev's E, Chesson's Alpha, Jacobs' D) |
 | `11_pk_spatial_dbmem_control.Rmd` | dbMEM spatial control for the waveform–diet effect |
+| `12_eod_waveform_pca.Rmd` | PCA of EOD waveform shape (from step-00 `measurement_data.csv`) and the confirmatory diet–EOD dbRDA: family-level Bray/Jaccard, site/size/sex conditioned out |
 | `core_setup.R` | Shared infrastructure: loads QIIME2 data (qiime2R), builds phyloseq subsets, sets global options; sourced by every analysis Rmd |
 | `gut_analysis_2026_helpers.R` | Shared helper functions: data loading, alpha/beta diversity, SIMPER drill-down, selectivity indices, visualization utilities |
 
