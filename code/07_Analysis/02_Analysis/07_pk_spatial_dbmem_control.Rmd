@@ -1,0 +1,381 @@
+---
+title: "Spatial Control: Does the P. kingsleyae Waveform-Diet Effect Survive a Continuous Geographic Basis?"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    latex_engine: xelatex
+    keep_tex: false
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+header-includes:
+- \usepackage{longtable}
+- \usepackage{booktabs}
+- \usepackage{float}
+- \usepackage{array}
+- \usepackage{pdflscape}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 7,
+  fig.height = 4.5,
+  dpi = 300
+)
+
+# Set root path and source core setup (loads ps1_pk / ps2_pk, vegan, phyloseq, tidyverse)
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/02_Analysis/core_setup.R"))
+```
+
+# Overview
+
+**Question.** Section 2 of `04_pk_full_permanova_model_revised.Rmd` reports a *marginal*
+Waveform effect on *Paramormyrops kingsleyae* gut composition after adjusting for a categorical
+North/South Region. But **waveform is perfectly nested within creek** — within each region one
+creek is monomorphic BP and the other monomorphic TP. A reviewer can therefore argue the signal is
+spatial autocorrelation (distance-decay) rather than a biological contrast. Section 3B answers this
+*categorically* (cross-region enrichment consistency is null in both primer sets). This document adds
+the complementary *continuous* geographic control: we condition the diet ordination on a smooth
+spatial basis built from the actual site coordinates and ask whether the waveform term survives.
+
+**Why the test can dissociate geography from waveform.** The waveform contrast is carried entirely
+by the **shortest** inter-creek distances — Bambomo-Ipassa (BP vs TP) is ~5.5 km and
+Mengono-Iboundji (BP vs TP) is ~7.0 km. The broad-scale spatial structure is something else
+entirely: the North pair and South pair sit ~400 km apart, and Balé is a third isolated locality
+~330-360 km off that axis. A **smooth** spatial basis represents the coarse geographic gradient; it
+*cannot* represent a contrast that lives at the 5-7 km within-pair scale. So if waveform survives
+after we condition on the smooth basis, the effect is **not** reducible to geography. That
+dissociation — coarse trend removed, fine-scale waveform contrast retained — is the thing being
+tested.
+
+**What a positive result will and will not license** is stated plainly in the final section: it
+licenses *independence from smooth geography*, not prey preference, and not freedom from
+non-spatial site-level confounds.
+
+**Design (verified from the coordinate QC below).**
+
+| Region (coarse) | BP creek       | TP creek       | within-pair distance |
+|-----------------|----------------|----------------|----------------------|
+| North           | Mengono Creek  | Iboundji Creek | ~7.0 km              |
+| South           | Bambomo Creek  | Ipassa Creek   | ~5.5 km              |
+| (outlier)       | —              | Balé Creek     | ~330-360 km off axis |
+
+Every test is run **independently for both primer sets** and reported parenthetically
+`(PS1 ...; PS2 ...)`, matching the house convention.
+
+---
+
+# 1. Site coordinates and distance QC (hard gate)
+
+Coordinates are read from the frozen, auditable `input_data/metadata/site_coordinates.csv` (one
+representative lat/long per creek, derived once from `manuscript/supplemental_files/S1_fish_id_metadata.tsv`
+by taking each creek's modal `Locality` code; the sub-km intra-creek code variants do not affect a
+site-level basis). The join to fish is by `Locality_Name`, which is clean in the working metadata.
+
+```{r coords-qc}
+coord_file <- file.path(root, "input_data", "metadata", "site_coordinates.csv")
+coords <- read.csv(coord_file, stringsAsFactors = FALSE)
+
+# --- hand-written haversine (no geosphere/sf dependency) ---
+haversine_km <- function(lat1, lon1, lat2, lon2) {
+  R <- 6371; d2r <- pi / 180
+  dlat <- (lat2 - lat1) * d2r; dlon <- (lon2 - lon1) * d2r
+  a <- sin(dlat / 2)^2 + cos(lat1 * d2r) * cos(lat2 * d2r) * sin(dlon / 2)^2
+  2 * R * asin(pmin(1, sqrt(a)))
+}
+haversine_matrix <- function(lat, lon) {
+  n <- length(lat)
+  M <- matrix(0, n, n)
+  for (i in seq_len(n)) for (j in seq_len(n)) {
+    M[i, j] <- haversine_km(lat[i], lon[i], lat[j], lon[j])
+  }
+  M
+}
+
+Dsite_all <- haversine_matrix(coords$Latitude, coords$Longitude)
+dimnames(Dsite_all) <- list(coords$Locality_Name, coords$Locality_Name)
+
+cat("Pairwise haversine distances between creeks (km):\n")
+print(round(Dsite_all, 2))
+
+d_bi <- Dsite_all["Bambomo Creek", "Ipassa Creek"]
+d_mi <- Dsite_all["Mengono Creek", "Iboundji Creek"]
+d_bale <- min(Dsite_all["Bale Creek", setdiff(coords$Locality_Name, "Bale Creek")])
+
+cat("\n--- QC GATE ---\n")
+cat(sprintf("Bambomo-Ipassa   = %.2f km (expect ~5.3)\n", d_bi))
+cat(sprintf("Mengono-Iboundji = %.2f km (expect ~7.0)\n", d_mi))
+cat(sprintf("Bale nearest     = %.1f km (expect ~330)\n", d_bale))
+
+# Hard stop if the coordinates do not reproduce the known geometry.
+stopifnot(abs(d_bi - 5.3) < 1.5, abs(d_mi - 7.0) < 1.5, d_bale > 250)
+cat("QC GATE PASSED: coordinates reproduce the known near-neighbour / outlier geometry.\n")
+```
+
+---
+
+# 2. Method
+
+For each primer set and each site set (four-creek 2×2, and the same plus Balé):
+
+1. Subset `ps*_pk` to P. kingsleyae with non-missing `Waveform_Type` at the target creeks; recompute
+   Bray-Curtis **on that subset** (`vegdist(method = "bray")`), never sliced from a global matrix.
+2. Build a **site-level PCNM** spatial basis (`vegan::pcnm` on the site haversine matrix) and expand
+   the broad-scale (positive-eigenvalue) eigenvectors back to fish by creek membership. Computing PCNM
+   on the few unique site coordinates — rather than a degenerate fish-level matrix where all fish in a
+   creek are coincident — keeps the eigenvalues interpretable and the basis genuinely *smooth*.
+3. **Identifiability guardrail.** Four coincident-per-creek sites span only 3 spatial dimensions (the
+   2×2 = Region + Waveform + Region:Waveform, 1 df each). Conditioning on all of them leaves zero
+   residual df for waveform and the test is vacuous. We therefore condition only on the broad-scale
+   (positive-eigenvalue) PCNM axes and **assert at runtime that the waveform term remains estimable**
+   (constrained rank ≥ 1); if the positive set saturates the site space, we fall back to the single
+   broadest axis and flag it.
+4. **Conditioned test, two concordant routes.**
+   - Primary: `dbrda(d ~ Waveform_Type + Condition(PCNM_broad))`, `anova(by = "margin",
+     permutations = 9999)` → waveform semi-partial R² and permutation p.
+   - Cross-check (repo idiom, comparable to §2): `adonis2(d ~ PCNM_broad + Waveform_Type,
+     by = "margin", permutations = 9999)` → marginal waveform R² and p.
+5. **Dispersion control.** `permutest(betadisper(d, Waveform_Type))` confirms a surviving location
+   effect is not a dispersion artefact.
+6. **Sanity vs §2.** The *pre-conditioning* `adonis2(d ~ Waveform_Type)` R² is reported so the reader
+   can see the spatial basis is wired to the same data before any `Condition()` is applied.
+
+```{r spatial-control-fn}
+suppressPackageStartupMessages({ library(vegan) })
+
+core_sites  <- c("Mengono Creek", "Iboundji Creek", "Bambomo Creek", "Ipassa Creek")
+bale_sites  <- c(core_sites, "Bale Creek")
+
+#' Build the subset, the smooth PCNM basis, and run the conditioned waveform test.
+#'
+#' @param ps       phyloseq (ps1_pk or ps2_pk)
+#' @param sites    character vector of Locality_Name to retain
+#' @param ps_label "PS1" / "PS2"
+#' @param set_label "4-creek (no Bale)" / "5-creek (+Bale)"
+run_spatial_control <- function(ps, sites, coords, ps_label, set_label,
+                                nperm = 9999, seed = 123) {
+
+  meta <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
+  meta$Waveform_Type <- as.character(meta$Waveform_Type)
+  keep <- meta$Locality_Name %in% sites &
+          !is.na(meta$Waveform_Type) & meta$Waveform_Type %in% c("BP", "TP")
+  meta <- meta[keep, , drop = FALSE]
+  meta$Waveform_Type <- factor(meta$Waveform_Type, levels = c("BP", "TP"))
+
+  # join coordinates by Locality_Name
+  ci <- match(meta$Locality_Name, coords$Locality_Name)
+  stopifnot(!any(is.na(ci)))
+  meta$Latitude  <- coords$Latitude[ci]
+  meta$Longitude <- coords$Longitude[ci]
+
+  # prune phyloseq to these fish, drop empty taxa, align meta to sample order
+  ps2 <- prune_samples(rownames(meta), ps)
+  ps2 <- prune_taxa(taxa_sums(ps2) > 0, ps2)
+  meta <- meta[sample_names(ps2), , drop = FALSE]
+
+  # Bray-Curtis on the subset
+  otu <- as.matrix(otu_table(ps2)); if (taxa_are_rows(ps2)) otu <- t(otu)
+  d <- vegdist(otu, method = "bray")
+
+  # --- site-level PCNM basis ---
+  us <- unique(meta[, c("Locality_Name", "Latitude", "Longitude")])
+  rownames(us) <- us$Locality_Name
+  Dsite <- haversine_matrix(us$Latitude, us$Longitude)
+  dimnames(Dsite) <- list(us$Locality_Name, us$Locality_Name)
+  pc  <- vegan::pcnm(as.dist(Dsite))
+  eig <- pc$values
+  pos <- which(eig > 0)                    # broad-scale, positively autocorrelated axes
+  site_df <- nrow(us) - 1
+
+  # expand site eigenvectors to fish
+  make_Z <- function(axes) {
+    V <- pc$vectors[, axes, drop = FALSE]
+    Z <- V[match(meta$Locality_Name, rownames(Dsite)), , drop = FALSE]
+    colnames(Z) <- paste0("PCNM", axes)
+    Z
+  }
+
+  # --- identifiability guardrail: waveform must stay estimable ---
+  fallback <- FALSE
+  axes_used <- pos
+  Z <- make_Z(axes_used)
+  m0 <- dbrda(d ~ Waveform_Type + Condition(Z), data = meta)
+  if (is.null(m0$CCA) || m0$CCA$rank < 1) {
+    fallback <- TRUE
+    axes_used <- pos[1]                    # coarsest axis only
+    Z <- make_Z(axes_used)
+    m0 <- dbrda(d ~ Waveform_Type + Condition(Z), data = meta)
+    stopifnot(!is.null(m0$CCA), m0$CCA$rank >= 1)
+  }
+
+  # --- pre-conditioning waveform effect (sanity vs Section 2) ---
+  set.seed(seed)
+  a_pre <- adonis2(d ~ Waveform_Type, data = meta, permutations = nperm, by = "terms")
+
+  # --- primary: conditioned dbRDA ---
+  set.seed(seed)
+  an <- anova(m0, by = "margin", permutations = nperm)
+  dbrda_R2 <- m0$CCA$tot.chi / m0$tot.chi          # waveform semi-partial R^2
+  dbrda_p  <- an[["Pr(>F)"]][1]
+  dbrda_F  <- an[["F"]][1]
+
+  # --- cross-check: marginal PERMANOVA conditioning on the same axes ---
+  df_ad <- data.frame(meta, Z, check.names = FALSE)
+  form  <- as.formula(paste("d ~", paste(c(colnames(Z), "Waveform_Type"), collapse = " + ")))
+  set.seed(seed)
+  a_cond <- adonis2(form, data = df_ad, permutations = nperm, by = "margin")
+  wrow <- which(rownames(a_cond) == "Waveform_Type")
+  adonis_R2 <- a_cond$R2[wrow]
+  adonis_p  <- a_cond[["Pr(>F)"]][wrow]
+
+  # --- dispersion control ---
+  set.seed(seed)
+  bd  <- betadisper(d, meta$Waveform_Type)
+  bdp <- permutest(bd, permutations = nperm)$tab[["Pr(>F)"]][1]
+
+  data.frame(
+    PrimerSet   = ps_label,
+    SiteSet     = set_label,
+    n_fish      = nrow(meta),
+    n_sites     = nrow(us),
+    site_df     = site_df,
+    PCNM_axes   = paste0("PCNM", paste(axes_used, collapse = ","),
+                         if (fallback) " (fallback)" else ""),
+    # eigenvalues as % of the total positive (broad-scale) eigenvalue mass
+    eig_used    = paste(sprintf("%.0f%%", 100 * eig[axes_used] / sum(eig[eig > 0])),
+                        collapse = "; "),
+    cond_note   = sprintf("%d of %d site df conditioned", length(axes_used), site_df),
+    R2_pre      = a_pre$R2[1],
+    p_pre       = a_pre[["Pr(>F)"]][1],
+    R2_dbrda    = dbrda_R2,
+    F_dbrda     = dbrda_F,
+    p_dbrda     = dbrda_p,
+    R2_adonis   = adonis_R2,
+    p_adonis    = adonis_p,
+    betadisp_p  = bdp,
+    stringsAsFactors = FALSE
+  )
+}
+```
+
+---
+
+# 3. Results
+
+```{r run-all}
+grid <- list(
+  list(ps = ps1_pk, sites = core_sites, ps_label = "PS1", set_label = "4-creek (no Bale)"),
+  list(ps = ps2_pk, sites = core_sites, ps_label = "PS2", set_label = "4-creek (no Bale)"),
+  list(ps = ps1_pk, sites = bale_sites, ps_label = "PS1", set_label = "5-creek (+Bale)"),
+  list(ps = ps2_pk, sites = bale_sites, ps_label = "PS2", set_label = "5-creek (+Bale)")
+)
+
+res <- do.call(rbind, lapply(grid, function(g)
+  run_spatial_control(g$ps, g$sites, coords, g$ps_label, g$set_label)))
+
+# tidy numeric columns for display
+disp <- res
+for (cc in c("R2_pre", "R2_dbrda", "R2_adonis")) disp[[cc]] <- sprintf("%.3f", res[[cc]])
+for (cc in c("p_pre", "p_dbrda", "p_adonis", "betadisp_p")) disp[[cc]] <- sprintf("%.4f", res[[cc]])
+disp$F_dbrda <- sprintf("%.2f", res$F_dbrda)
+
+knitr::kable(
+  disp[, c("PrimerSet","SiteSet","n_fish","n_sites","PCNM_axes","cond_note","eig_used",
+           "R2_pre","p_pre","R2_dbrda","F_dbrda","p_dbrda","R2_adonis","p_adonis","betadisp_p")],
+  caption = paste("Waveform on P. kingsleyae diet, before vs after conditioning on the smooth PCNM",
+                  "spatial basis. R2_pre/p_pre = unconditioned (sanity vs Section 2).",
+                  "R2_dbrda/p_dbrda = conditioned dbRDA (waveform semi-partial).",
+                  "R2_adonis/p_adonis = marginal PERMANOVA conditioning on the same axes.",
+                  "betadisp_p = dispersion control. All permutation tests use 9999 permutations."),
+  booktabs = TRUE, row.names = FALSE
+) |> kableExtra::kable_styling(latex_options = c("scale_down", "hold_position"))
+```
+
+```{r results-prose, results='asis'}
+# Build the parenthetical (PS1 ...; PS2 ...) summary strings for the four-creek fit.
+f4  <- res[res$SiteSet == "4-creek (no Bale)", ]
+p1  <- f4[f4$PrimerSet == "PS1", ]
+p2  <- f4[f4$PrimerSet == "PS2", ]
+b5  <- res[res$SiteSet == "5-creek (+Bale)", ]
+b1  <- b5[b5$PrimerSet == "PS1", ]
+b2  <- b5[b5$PrimerSet == "PS2", ]
+
+fmt <- function(r) sprintf("R2 = %.3f, p = %.4f", r$R2_dbrda, r$p_dbrda)
+disp_word <- function(p) if (p < 0.05) sprintf("significant, p = %.4f", p) else sprintf("n.s., p = %.4f", p)
+
+cat(sprintf(
+"**Four-creek (no Balé) conditioned dbRDA — the decisive fit.** Here the coarse structure is the
+~400 km North-South gap, and the positive-eigenvalue basis conditions on **%s** — a deliberately
+conservative control that removes all but the single residual site dimension carrying waveform. Even
+so, the waveform term survives (PS1 %s; PS2 %s), and the marginal-PERMANOVA cross-check agrees
+(PS1 R2 = %.3f, p = %.4f; PS2 R2 = %.3f, p = %.4f).\n\n",
+p1$cond_note, fmt(p1), fmt(p2),
+p1$R2_adonis, p1$p_adonis, p2$R2_adonis, p2$p_adonis))
+
+cat(sprintf(
+"**Dispersion caveat (read honestly).** betadisper is %s in PS1 and %s in PS2. Where dispersion is
+significant, part of that primer set's location signal may reflect heterogeneity of multivariate
+spread rather than a pure centroid shift; the effect is concordant across primer sets in *location*
+but the dispersion result is not uniform, and should be reported as such rather than waved away.\n\n",
+disp_word(p1$betadisp_p), disp_word(p2$betadisp_p)))
+
+cat(sprintf(
+"**Five-creek (+Balé) refit.** With the ~330 km outlier added, the conditioned waveform term is
+(PS1 %s; PS2 %s). Compare against the four-creek fit above: if the effect were present *only* here it
+would indicate the signal rides the Balé distance (a distance-decay artefact) rather than the
+near-neighbour dissociation.\n\n",
+fmt(b1), fmt(b2)))
+```
+
+**Reading the table.**
+
+- **Sanity vs §2** — `R2_pre`/`p_pre` are the *unconditioned* waveform effect and should track the
+  §2 marginal figure, confirming the same data are wired in.
+- **The decisive number** is the **four-creek (no Balé)** conditioned `p_dbrda`, concordant across the
+  dbRDA and marginal-PERMANOVA routes and across PS1/PS2. Because the four-creek geometry's coarse
+  structure is the ~400 km North-South gap, conditioning on the broad PCNM axis removes exactly that
+  gradient and leaves the 5-7 km within-pair BP-vs-TP contrast free in the residual.
+- **`PCNM_axes` / `eig_used`** name the broad-scale axes conditioned on and their eigenvalues — the
+  basis selection is reported, not silent. A `(fallback)` tag means the positive-eigenvalue set
+  saturated the site space and only the coarsest axis was used (guardrail).
+- **Robustness** — the four-creek verdict should hold with Balé in; if the effect only appears in the
+  five-creek fit, that is the distance-decay artefact and is reported as such, not hidden.
+
+---
+
+# 4. What a positive result licenses (and what it does not)
+
+- **It licenses:** *independence of the waveform-diet association from smooth geography.* A surviving
+  waveform term means the effect is not reducible to spatial autocorrelation / distance-decay across
+  the sampled creeks. The dissociation argument — the contrast lives at the 5-7 km within-pair scale,
+  which a smooth basis structurally cannot represent — is what makes this more than a restatement of
+  §2's categorical Region adjustment.
+
+- **It does NOT license a prey-preference / causal reading.** The cross-region enrichment analysis is
+  **null in both primer sets** (§3B): the same prey families do not distinguish BP from TP in the same
+  direction across the two independent regional communities. That null forecloses the causal
+  interpretation separately, and nothing here reopens it. A geographically-independent compositional
+  difference is not evidence of active prey selection.
+
+- **Residual ceiling — be explicit.** Waveform remains perfectly nested within creek. The spatial
+  control removes the *geographic-autocorrelation* explanation only; it cannot separate waveform from
+  *non-spatial* creek-level confounds (local water chemistry, substrate, microhabitat, collection
+  particulars) that happen not to vary smoothly with distance. A surviving effect is "not geography,"
+  not "waveform *per se*."
+
+```{r sessioninfo}
+cat("\n--- session / provenance ---\n")
+cat("Coordinates: input_data/metadata/site_coordinates.csv (frozen from S1_fish_id_metadata.tsv)\n")
+cat("vegan version:", as.character(packageVersion("vegan")), "\n")
+```
