@@ -1,0 +1,114 @@
+---
+title: "Sample Counts Across Filtering Stages"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 4.5, dpi = 300)
+
+root <- rprojroot::find_root(".git/index")
+
+library(tidyverse)
+library(qiime2R)
+```
+
+Quick diagnostic of how many samples (and their per-sample read totals) survive
+each of the final filtering stages, for both primer sets. This is the R
+equivalent of the old `h5py`/BIOM shell script: it reads the QIIME2 feature
+tables directly with `qiime2R::read_qza()` (each `$data` is a features × samples
+matrix), so no Python / `h5py` is required.
+
+The rarefaction depth is **`r format(5000, big.mark = ",")`** reads — samples
+below that at the NO_HOST stage are dropped by rarefaction (Stage 5).
+
+```{r compute, include=FALSE}
+RAREFY_DEPTH <- 5000
+gen_out <- file.path(root, "output_data/06_Generate_Output")
+
+# Three filtering stages. Only the NO_HOST stage needs the full read
+# distribution; the grouped and rarefied stages report sample counts only.
+stages <- tibble::tribble(
+  ~Stage,    ~Description,                        ~suffix,                                       ~full_stats,
+  "Stage 3", "After taxonomy filter (grouped)",   "_all_p985_table_filtd_grouped.qza",           FALSE,
+  "Stage 4", "After host filtering (NO_HOST)",     "_all_p985_table_filtd_NO_HOST.qza",           TRUE,
+  "Stage 5", "After rarefaction to 5000",          "_all_p985_table_filtd_NO_HOST.rarefied.qza",  FALSE
+)
+
+stage_counts <- function(primer, stage_row) {
+  qza <- file.path(gen_out, paste0(primer, stage_row$suffix))
+  base <- tibble(
+    PrimerSet   = primer,
+    Stage       = stage_row$Stage,
+    Description = stage_row$Description,
+    N_Samples   = NA_integer_,
+    Min_Reads   = NA_real_,
+    Median_Reads = NA_real_,
+    Max_Reads   = NA_real_,
+    Samples_Below_5000 = NA_integer_
+  )
+  if (!file.exists(qza)) {
+    base$Description <- paste0(stage_row$Description, " (file not found)")
+    return(base)
+  }
+  tbl <- read_qza(qza)$data
+  base$N_Samples <- ncol(tbl)
+  if (stage_row$full_stats) {
+    per_sample <- colSums(tbl)
+    base$Min_Reads    <- min(per_sample)
+    base$Median_Reads <- median(per_sample)
+    base$Max_Reads    <- max(per_sample)
+    base$Samples_Below_5000 <- sum(per_sample < RAREFY_DEPTH)
+  }
+  base
+}
+
+sample_counts <- purrr::map_dfr(
+  c("primerset1", "primerset2"),
+  function(primer) purrr::map_dfr(seq_len(nrow(stages)),
+                                  ~ stage_counts(primer, stages[.x, ]))
+)
+```
+
+# Sample counts by stage
+
+```{r counts-table}
+knitr::kable(
+  sample_counts,
+  digits = 0,
+  col.names = c("Primer set", "Stage", "Description", "N samples",
+                "Min reads", "Median reads", "Max reads", "Samples < 5000"),
+  caption = "Samples surviving each filtering stage. Read statistics are shown for the NO_HOST stage; 'Samples < 5000' are lost to rarefaction."
+)
+```
+
+```{r no-host-flag, results='asis'}
+no_host <- dplyr::filter(sample_counts, Stage == "Stage 4",
+                         !is.na(Samples_Below_5000), Samples_Below_5000 > 0)
+if (nrow(no_host) > 0) {
+  cat("**Rarefaction warning.** The following will be dropped at rarefaction depth 5000:\n\n")
+  for (i in seq_len(nrow(no_host))) {
+    cat(sprintf("- %s: %d sample(s) below 5000 reads\n",
+                no_host$PrimerSet[i], no_host$Samples_Below_5000[i]))
+  }
+}
+```
+
+# Notes
+
+- For richer, interactive per-sample statistics, upload the corresponding
+  `.qzv` visualizations (e.g. `primerset1_all_p985_table_filtd_NO_HOST.qzv`) to
+  <https://view.qiime2.org>.
+- The rarefaction depth is set in
+  `code/06_Generate_Output/02_generate_output_host_filtered.sh`; adjust it there
+  if too many samples are being dropped at Stage 5.

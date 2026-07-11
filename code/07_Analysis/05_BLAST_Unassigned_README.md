@@ -125,14 +125,14 @@ This script:
 2. Submits BLAST jobs for both primer sets
 3. Provides job IDs for monitoring
 
-### 4. `05_analyze_blast_results.R`
+### 4. `05_analyze_blast_results.Rmd`
 
-R script to analyze BLAST results and generate summary statistics and visualizations.
+Knittable R Markdown report analyzing BLAST results (summary statistics + visualizations). Knit it in RStudio (its `knit:` field renders to `output_data/07_Analysis/`) or render from the CLI as shown.
 
 **Usage:**
 ```bash
 # After BLAST jobs complete
-Rscript code/07_Analysis/05_analyze_blast_results.R
+Rscript -e 'rmarkdown::render("code/07_Analysis/05_analyze_blast_results.Rmd", output_dir = "output_data/07_Analysis")'
 ```
 
 **Output:**
@@ -166,7 +166,7 @@ bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
 squeue -u $USER
 
 # 5. Once jobs complete, analyze results
-Rscript code/07_Analysis/05_analyze_blast_results.R
+Rscript -e 'rmarkdown::render("code/07_Analysis/05_analyze_blast_results.Rmd", output_dir = "output_data/07_Analysis")'
 ```
 
 **Expected time:** Minutes to 1-2 hours (vs 12 hours for serial version)
@@ -184,7 +184,7 @@ bash code/07_Analysis/05_blast_unassigned_run_all.sh
 squeue -u $USER
 
 # 4. Once jobs complete, analyze results
-Rscript code/07_Analysis/05_analyze_blast_results.R
+Rscript -e 'rmarkdown::render("code/07_Analysis/05_analyze_blast_results.Rmd", output_dir = "output_data/07_Analysis")'
 ```
 
 ### Step-by-Step (Parallel)
@@ -210,7 +210,7 @@ tail -f blast_array-JOBID_TASKID.out
 
 # 5. Results are automatically merged when all tasks complete
 # 6. Analyze results
-Rscript code/07_Analysis/05_analyze_blast_results.R
+Rscript -e 'rmarkdown::render("code/07_Analysis/05_analyze_blast_results.Rmd", output_dir = "output_data/07_Analysis")'
 ```
 
 ### Step-by-Step (Serial)
@@ -236,7 +236,7 @@ squeue -u $USER
 tail -f output_data/slurm_logs/blast_ps1-*.out
 
 # 5. Analyze results
-Rscript code/07_Analysis/05_analyze_blast_results.R
+Rscript -e 'rmarkdown::render("code/07_Analysis/05_analyze_blast_results.Rmd", output_dir = "output_data/07_Analysis")'
 ```
 
 ## Customization

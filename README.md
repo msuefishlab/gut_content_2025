@@ -172,44 +172,47 @@ bash code/06_Generate_Output/02_generate_output_host_filtered.sh
 
 ### 07_Analysis
 
-Diagnostics and ecological analyses in a single flat directory. Files are numbered by run order: diagnostics (`01`–`05`) followed by ecological analyses (`06`–`11`). Scripts run locally (no HPCC required for most), using system R or the R container.
+Diagnostics and ecological analyses in a single flat directory. Files are numbered by run order: diagnostics (`01`–`05`) followed by ecological analyses (`06`–`11`).
 
 #### Diagnostics (01–05)
 
-Quality-check analyses run after step 06.
+Quality-check analyses run after step 06. Each is a **self-contained R Markdown
+report** — knit it (RStudio "Knit" button, or `rmarkdown::render()`) and the HTML
+lands in `output_data/07_Analysis/`, with CSV tables and PDF figures written to a
+per-analysis subdirectory (`output_data/07_Analysis/<name>/{tables,figures}/`).
+Unlike the ecological analyses, these do **not** source `core_setup.R`; they load
+their own packages and read pipeline outputs directly. All run locally.
 
-**01 — Sample counts** — Quick local check of sample counts at each filtering stage by parsing QZA archives directly.
-```bash
-bash code/07_Analysis/01_diagnostic_sample_counts_local.sh
-```
-Requires `h5py` (`pip install h5py`). Alternatively, upload `.qzv` files to https://view.qiime2.org.
+**01 — `01_sample_counts.Rmd`** — Sample counts (and per-sample read totals) at
+each filtering stage, read straight from the QIIME2 feature tables via
+`qiime2R::read_qza()` (no `h5py`/Python). For richer per-sample stats, upload the
+`.qzv` files to https://view.qiime2.org.
 
-**02 — Assignment diagnostics** — Compares taxonomy assignment rates between PS1 and PS2 primer sets, generates diagnostic plots and a markdown report.
-```bash
-bash code/07_Analysis/02_run_assignment_diagnostics_local.sh
-```
+**02 — `02_assignment_diagnostics.Rmd`** — Compares taxonomy assignment rates
+between PS1 and PS2 primer sets, with diagnostic plots and tables.
 Output: `output_data/07_Analysis/assignment_diagnostics/`
 
-**03 — Filtering-loss analysis** — Tracks read and feature loss at each pipeline stage to identify where samples drop out.
-```bash
-bash code/07_Analysis/03_run_filtering_loss_analysis_local.sh
-```
+**03 — `03_filtering_loss_analysis.Rmd`** — Tracks read and feature loss at each
+pipeline stage to identify where samples drop out. Also writes
+`filtering_loss_analysis/tables/removed_asvs_full_list.csv`, which the BLAST
+prep (05) consumes.
 
-**04 — Local barcode contribution** — Analyzes the contribution of Schmidt lab's local barcodes to taxonomy assignments.
-```bash
-bash code/07_Analysis/04_run_local_barcode_analysis_local.sh
-# or on HPCC:
-bash code/07_Analysis/04_run_local_barcode_analysis.sh
-```
+**04 — `04_local_barcode_contribution.Rmd`** — Quantifies the contribution of
+Schmidt lab's local barcodes to taxonomy assignments.
 
-**05 — BLAST unassigned** — BLASTs high-abundance unassigned ASVs against NCBI nt to characterize what was not assigned (database gaps, non-target amplification, novel diversity). See `code/07_Analysis/05_BLAST_Unassigned_README.md` for full details.
+**05 — BLAST unassigned** — BLASTs high-abundance unassigned ASVs against NCBI nt
+to characterize what was not assigned (database gaps, non-target amplification,
+novel diversity). The sequence prep and BLAST search **run on the HPCC**; only
+the final analysis is a local, knittable report. See
+`code/07_Analysis/05_BLAST_Unassigned_README.md` for full details.
 ```bash
-# On HPCC — parallel submission (recommended)
+# On HPCC — prep sequences and submit BLAST jobs (parallel submission recommended)
 bash code/07_Analysis/05_blast_unassigned_asvs.sh 100 75
 bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps1
 bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
-Rscript code/07_Analysis/05_analyze_blast_results.R
 ```
+Then, once the cluster has produced `ps{1,2}_blast_summary.tsv`, knit
+`code/07_Analysis/05_analyze_blast_results.Rmd` locally.
 
 #### Ecological analyses (06–11)
 
