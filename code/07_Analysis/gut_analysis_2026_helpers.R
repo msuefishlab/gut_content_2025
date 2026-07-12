@@ -92,309 +92,6 @@ analyze_alpha_diversity <- function(ps, group_var) {
 }
 
 
-# ===== BETA DIVERSITY ANALYSIS =====
-
-#' Run complete beta diversity analysis (distance + PCoA + PERMANOVA)
-#'
-#' @param ps phyloseq object
-#' @param formula_str Character, right-hand side of formula (e.g., "~ species")
-#' @return List with distance matrix, PCoA results, PERMANOVA result
-run_beta_diversity_analysis <- function(ps, formula_str) {
-  # Extract OTU matrix (samples as rows)
-  otu_mat <- t(as.matrix(otu_table(ps)))
-
-  # Get matching metadata
-  # In phyloseq, sample IDs are stored as rownames, not in a column
-  meta <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
-
-  # Ensure metadata rownames match OTU matrix rownames
-  if (!identical(rownames(meta), rownames(otu_mat))) {
-    meta <- meta[match(rownames(otu_mat), rownames(meta)), , drop = FALSE]
-    rownames(meta) <- rownames(otu_mat)
-  }
-
-  # Calculate Bray-Curtis distance
-  dist_mat <- vegdist(otu_mat, method = "bray")
-
-  # PCoA
-  pcoa_result <- cmdscale(dist_mat, eig = TRUE, k = 2)
-  var_exp <- pcoa_result$eig / sum(pcoa_result$eig) * 100
-
-  # PERMANOVA - use dist_mat directly, not in formula
-  # Formula should just be the right-hand side (e.g., "~ species")
-  perm_result <- adonis2(as.formula(paste("dist_mat", formula_str)),
-    data = meta,
-    permutations = 999
-  )
-
-  return(list(
-    distance = dist_mat,
-    pcoa = pcoa_result,
-    variance_explained = var_exp,
-    permanova = perm_result,
-    metadata = meta,
-    otu_matrix = otu_mat
-  ))
-}
-
-
-# ===== COMPARATIVE PLOTTING =====
-
-#' Plot Shannon diversity comparison between primer sets
-#'
-#' @param div1 Diversity dataframe from PS1
-#' @param div2 Diversity dataframe from PS2
-#' @param group_var Character, grouping variable name
-#' @param title Character, plot title
-#' @return ggplot object
-plot_comparative_shannon <- function(div1, div2, group_var, title) {
-  # Add primer set labels
-  div1$PrimerSet <- "PS1"
-  div2$PrimerSet <- "PS2"
-
-  # Combine
-  div_combined <- bind_rows(div1, div2)
-
-  # Plot
-  p <- ggplot(div_combined, aes(
-    x = .data[[group_var]], y = Shannon,
-    fill = PrimerSet
-  )) +
-    geom_boxplot(position = position_dodge(0.8), alpha = 0.7) +
-    scale_fill_manual(values = c("PS1" = ps1_color, "PS2" = ps2_color)) +
-    theme_minimal() +
-    theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
-    labs(
-      title = title, x = group_var, y = "Shannon Diversity Index",
-      fill = "Primer Set"
-    )
-
-  return(p)
-}
-
-
-#' Plot faceted PCoA comparison
-#'
-#' @param beta1 Beta diversity result from PS1
-#' @param beta2 Beta diversity result from PS2
-#' @param color_var Character, variable to color points by
-#' @param shape_var Character, variable for point shapes (optional)
-#' @param title Character, plot title
-#' @return ggplot object
-plot_faceted_pcoa <- function(beta1, beta2, color_var, shape_var = NULL,
-                              title = "PCoA Comparison") {
-  # Create dataframes
-  pcoa1_df <- data.frame(
-    PCoA1 = beta1$pcoa$points[, 1],
-    PCoA2 = beta1$pcoa$points[, 2],
-    beta1$metadata,
-    PrimerSet = "Primerset 1"
-  )
-
-  pcoa2_df <- data.frame(
-    PCoA1 = beta2$pcoa$points[, 1],
-    PCoA2 = beta2$pcoa$points[, 2],
-    beta2$metadata,
-    PrimerSet = "Primerset 2"
-  )
-
-  # Combine
-  pcoa_combined <- bind_rows(pcoa1_df, pcoa2_df)
-
-  # Build plot
-  if (is.null(shape_var)) {
-    p <- ggplot(pcoa_combined, aes(
-      x = PCoA1, y = PCoA2,
-      color = .data[[color_var]]
-    )) +
-      geom_point(size = 3, alpha = 0.7)
-  } else {
-    p <- ggplot(pcoa_combined, aes(
-      x = PCoA1, y = PCoA2,
-      color = .data[[color_var]],
-      shape = .data[[shape_var]]
-    )) +
-      geom_point(size = 3, alpha = 0.7)
-  }
-
-  p <- p +
-    facet_wrap(~PrimerSet, scales = "free") +
-    theme_minimal() +
-    labs(title = title, color = color_var, shape = shape_var)
-
-  return(p)
-}
-
-
-# ===== CROSS-VALIDATION STATISTICS =====
-
-#' Correlate Shannon diversity for shared samples
-#'
-#' @param div1 Diversity dataframe from PS1
-#' @param div2 Diversity dataframe from PS2
-#' @return List with correlation test and shared sample count
-correlate_shared_samples <- function(div1, div2) {
-  # Find shared samples
-  shared <- intersect(div1$Sample_Name, div2$Sample_Name)
-
-  if (length(shared) < 3) {
-    return(list(
-      cor_test = NULL, n_shared = length(shared),
-      message = "Insufficient shared samples"
-    ))
-  }
-
-  # Subset and match order
-  div1_shared <- div1[match(shared, div1$Sample_Name), ]
-  div2_shared <- div2[match(shared, div2$Sample_Name), ]
-
-  # Pearson correlation
-  cor_test <- cor.test(div1_shared$Shannon, div2_shared$Shannon,
-    method = "pearson"
-  )
-
-  return(list(cor_test = cor_test, n_shared = length(shared)))
-}
-
-
-#' Run Mantel test for beta diversity concordance
-#'
-#' @param dist1 Distance matrix from PS1
-#' @param dist2 Distance matrix from PS2
-#' @return Mantel test result
-run_mantel_test <- function(dist1, dist2) {
-  # Ensure labels match
-  if (!identical(labels(dist1), labels(dist2))) {
-    warning("Distance matrix labels don't match - attempting to align")
-    shared_labels <- intersect(labels(dist1), labels(dist2))
-
-    # Subset to shared samples (requires converting to matrix)
-    mat1 <- as.matrix(dist1)
-    mat2 <- as.matrix(dist2)
-    mat1 <- mat1[shared_labels, shared_labels]
-    mat2 <- mat2[shared_labels, shared_labels]
-    dist1 <- as.dist(mat1)
-    dist2 <- as.dist(mat2)
-  }
-
-  # Mantel test
-  mantel_result <- mantel(dist1, dist2,
-    method = "pearson",
-    permutations = 999
-  )
-
-  return(mantel_result)
-}
-
-
-#' Check if two p-values agree on significance
-#'
-#' @param p1 P-value from test 1
-#' @param p2 P-value from test 2
-#' @param alpha Significance threshold (default 0.05)
-#' @return Character: "Yes", "No", or "Partial"
-calculate_concordance <- function(p1, p2, alpha = 0.05) {
-  if (is.na(p1) || is.na(p2)) {
-    return(NA)
-  }
-
-  sig1 <- p1 < alpha
-  sig2 <- p2 < alpha
-
-  if (sig1 == sig2) {
-    return("Yes")
-  } else {
-    return("No")
-  }
-}
-
-
-#' Compare effect sizes between two analyses
-#'
-#' @param result1 Statistical result from PS1
-#' @param result2 Statistical result from PS2
-#' @param metric Character: "R2", "eta2", or "F"
-#' @return Numeric difference in effect sizes
-compare_effect_sizes <- function(result1, result2, metric = "R2") {
-  if (metric == "R2") {
-    # Extract R² from PERMANOVA
-    r2_1 <- result1$R2[1]
-    r2_2 <- result2$R2[1]
-    return(abs(r2_1 - r2_2))
-  } else if (metric == "eta2") {
-    # Calculate eta² from ANOVA summary
-    ss1 <- summary(result1)[[1]]
-    eta2_1 <- ss1$`Sum Sq`[1] / sum(ss1$`Sum Sq`)
-
-    ss2 <- summary(result2)[[1]]
-    eta2_2 <- ss2$`Sum Sq`[1] / sum(ss2$`Sum Sq`)
-
-    return(abs(eta2_1 - eta2_2))
-  } else if (metric == "F") {
-    # Compare F-statistics
-    f1 <- result1$F[1]
-    f2 <- result2$F[1]
-    return(abs(f1 - f2))
-  }
-}
-
-
-#' Filter species with low sample counts
-#'
-#' @param ps_obj phyloseq object
-#' @param min_n Minimum number of samples per species (default 3)
-#' @return Filtered phyloseq object (or NULL if no species remain)
-filter_low_n_species <- function(ps_obj, min_n = 3) {
-  meta <- data.frame(sample_data(ps_obj), stringsAsFactors = FALSE)
-
-  # CRITICAL: Use rownames from metadata which match phyloseq sample names
-
-  species_counts <- table(meta$Species)
-  species_to_keep <- names(species_counts)[species_counts >= min_n]
-
-  cat("Removing species with < ", min_n, " samples:\n", sep = "")
-  removed <- names(species_counts)[species_counts < min_n]
-  if (length(removed) > 0) {
-    for (sp in removed) {
-      cat("  -", sp, "(n =", species_counts[sp], ")\n")
-    }
-  } else {
-    cat("  (none)\n")
-  }
-
-  # Check if any species remain
-  if (length(species_to_keep) == 0) {
-    cat("\n⚠ WARNING: No species have >= ", min_n, " samples!\n", sep = "")
-    cat("Cannot proceed with filtering. Returning NULL.\n")
-    return(NULL)
-  }
-
-  # Get sample IDs to keep (using rownames which match sample_names(ps_obj))
-  # Directly filter based on Species column in metadata
-  s2k <- rownames(meta)[meta$Species %in% species_to_keep]
-
-  # Safety check
-  if (length(s2k) == 0) {
-    cat("\n⚠ WARNING: No samples remain after filtering!\n")
-    return(NULL)
-  }
-
-  # Prune the phyloseq object
-  ps_filt <- prune_samples(s2k, ps_obj)
-
-  # CRITICAL FIX: Explicitly rebuild sample_data with correct rownames
-  # This ensures metadata rownames match sample_names after all our manipulations
-  meta_filt <- data.frame(sample_data(ps_filt), stringsAsFactors = FALSE)
-  rownames(meta_filt) <- sample_names(ps_filt)
-  sample_data(ps_filt) <- sample_data(meta_filt)
-
-  cat(
-    "Retained", length(species_to_keep), "species,",
-    nsamples(ps_filt), "samples\n"
-  )
-
-  return(ps_filt)
-}
 
 # ===== TAXONOMIC HARMONIZATION =====
 
@@ -669,169 +366,6 @@ calculate_selectivity <- function(diet_counts, env_counts) {
 }
 
 
-# ===== VISUALIZATION =====
-
-#' Create heatmap of SIMPER analysis results
-#'
-#' @param simper_result SIMPER result object from vegan::simper()
-#' @param ps phyloseq object
-#' @param top_n Integer, number of top families to show per comparison (default 10)
-#' @param primerset_name Character, name for plot title
-#' @return ggplot object
-plot_simper_heatmap <- function(simper_result, ps, top_n = 10,
-                                primerset_name = "") {
-  # Extract pairwise comparisons
-  comparison_list <- list()
-
-  for (comp_name in names(simper_result)) {
-    comp_summary <- summary(simper_result)[[comp_name]]
-
-    if (!is.data.frame(comp_summary)) {
-      comp_summary <- as.data.frame(comp_summary)
-    }
-
-    if (nrow(comp_summary) > 0) {
-      top_asvs <- head(rownames(comp_summary), top_n)
-
-      # Get family names from taxonomy
-      tax_df <- as.data.frame(tax_table(ps))
-      families <- sapply(top_asvs, function(asv) {
-        if (asv %in% rownames(tax_df)) {
-          fam <- tax_df[asv, "Family"]
-          if (is.na(fam) || fam == "") {
-            return(tax_df[asv, "Order"])
-          }
-          return(clean_family_name(fam))
-        }
-        return("Unknown")
-      })
-
-      # Aggregate by family
-      for (i in seq_along(families)) {
-        comparison_list[[length(comparison_list) + 1]] <- data.frame(
-          Comparison = gsub("_", " vs ", comp_name),
-          Family = families[i],
-          Contribution = comp_summary[i, "average"],
-          stringsAsFactors = FALSE
-        )
-      }
-    }
-  }
-
-  all_data <- do.call(rbind, comparison_list)
-
-  # Get top families overall
-  family_totals <- all_data %>%
-    group_by(Family) %>%
-    summarise(Total = sum(Contribution), .groups = "drop") %>%
-    arrange(desc(Total)) %>%
-    slice_head(n = top_n)
-
-  plot_data <- all_data %>% filter(Family %in% family_totals$Family)
-
-  # Create heatmap
-  p <- ggplot(plot_data, aes(x = Comparison, y = Family, fill = Contribution)) +
-    geom_tile(color = "white", size = 0.5) +
-    scale_fill_viridis_c(
-      option = "plasma",
-      name = "Contribution\nto Dissimilarity"
-    ) +
-    theme_minimal() +
-    theme(
-      axis.text.x = element_text(angle = 45, hjust = 1),
-      panel.grid = element_blank()
-    ) +
-    labs(
-      title = paste0(
-        "Top Prey Contributing to Species Differences (",
-        primerset_name, ")"
-      ),
-      x = "Species Comparison", y = "Prey Family"
-    )
-
-  return(p)
-}
-
-
-#' Create heatmap of selectivity indices
-#'
-#' @param selectivity_data Data frame with columns: Fish_Group, Family, Ivlev_E
-#' @param title Character, plot title
-#' @return ggplot object
-plot_selectivity_heatmap <- function(selectivity_data, title = "Prey Selectivity") {
-  # Filter to families present in at least 2 fish groups
-  family_counts <- selectivity_data %>%
-    filter(!is.na(Ivlev_E)) %>%
-    group_by(Family) %>%
-    summarise(n_groups = n_distinct(Fish_Group)) %>%
-    filter(n_groups >= 2)
-
-  plot_data <- selectivity_data %>%
-    filter(Family %in% family_counts$Family)
-
-  p <- ggplot(plot_data, aes(x = Family, y = Fish_Group, fill = Ivlev_E)) +
-    geom_tile(color = "white", size = 0.5) +
-    scale_fill_gradient2(
-      low = avoidance_color, mid = neutral_color,
-      high = preference_color, midpoint = 0,
-      limits = c(-1, 1), na.value = "gray90",
-      name = "Ivlev's E"
-    ) +
-    theme_minimal() +
-    theme(
-      axis.text.x = element_text(angle = 45, hjust = 1),
-      legend.position = "right"
-    ) +
-    labs(title = title, x = "Prey Family", y = "Fish Group")
-
-  return(p)
-}
-
-
-#' Create barplot comparing availability vs use
-#'
-#' @param availability_data Data frame with Site, Family, Proportion
-#' @param use_data Data frame with Site, Fish_Group, Family, Proportion
-#' @param site_filter Character vector, sites to include
-#' @return ggplot object
-plot_availability_vs_use <- function(availability_data, use_data, site_filter = NULL) {
-  if (!is.null(site_filter)) {
-    availability_data <- availability_data %>% filter(Site %in% site_filter)
-    use_data <- use_data %>% filter(Site %in% site_filter)
-  }
-
-  # Prepare availability data
-  avail_plot <- availability_data %>%
-    mutate(Type = "Available")
-
-  # Prepare use data (aggregate across fish groups per site)
-  use_plot <- use_data %>%
-    group_by(Site, Family) %>%
-    summarise(Proportion = mean(Proportion), .groups = "drop") %>%
-    mutate(Type = "Used")
-
-  # Combine
-  combined <- bind_rows(avail_plot, use_plot)
-
-  # Plot
-  p <- ggplot(combined, aes(x = Type, y = Proportion, fill = Family)) +
-    geom_bar(stat = "identity", position = "stack") +
-    facet_wrap(~Site, ncol = 3) +
-    theme_minimal() +
-    theme(
-      axis.text.x = element_text(angle = 0, hjust = 0.5),
-      legend.position = "right"
-    ) +
-    labs(
-      title = "Prey Availability vs. Use by Site",
-      x = "", y = "Proportion", fill = "Prey Family"
-    ) +
-    scale_fill_viridis_d()
-
-  return(p)
-}
-
-
 # ===== FUZZY MATCHING FOR PHYLOGENY =====
 
 #' Parse tree tip labels to extract genus and species
@@ -852,31 +386,6 @@ parse_tree_tips <- function(tip_labels) {
   return(parsed)
 }
 
-
-#' Normalize Bale Creek species names using genus context
-#'
-#' @param species_vec Character vector of species names (may be abbreviated)
-#' @param genus_vec Character vector of genus names from metadata
-#' @return Character vector of normalized "Genus species" format
-normalize_bale_species <- function(species_vec, genus_vec) {
-  normalized <- character(length(species_vec))
-
-  for (i in seq_along(species_vec)) {
-    sp <- species_vec[i]
-    genus <- genus_vec[i]
-
-    # Check if species is abbreviated (starts with single letter + period)
-    if (grepl("^[A-Z]\\. ", sp)) {
-      # Replace abbreviated genus with full genus from metadata
-      normalized[i] <- sub("^[A-Z]\\. ", paste0(genus, " "), sp)
-    } else {
-      # Already in full format
-      normalized[i] <- sp
-    }
-  }
-
-  return(normalized)
-}
 
 
 #' Fuzzy match species names with Levenshtein distance
@@ -1071,201 +580,6 @@ aggregate_to_family <- function(ps) {
 }
 
 
-#' Create stacked bar chart of prey composition at family level
-#'
-#' @param ps phyloseq object (should be aggregated to family level)
-#' @param group_var Character, grouping variable for x-axis
-#' @param top_n Integer, number of top families to show (rest as "Other")
-#' @param title Character, plot title
-#' @return ggplot object
-plot_composition_bars <- function(ps, group_var, top_n = 15, title = "") {
-  # Melt to long format (before normalization)
-  ps_melt <- psmelt(ps)
-
-  # Clean family names
-  ps_melt$Family_clean <- sapply(ps_melt$Family, clean_family_name)
-
-  # Aggregate by group_var and Family, summing counts
-  ps_agg <- ps_melt %>%
-    group_by(.data[[group_var]], Family_clean) %>%
-    summarise(Abundance = sum(Abundance), .groups = "drop")
-
-  # Normalize within each group to get relative abundance
-  ps_agg <- ps_agg %>%
-    group_by(.data[[group_var]]) %>%
-    mutate(RelAbund = Abundance / sum(Abundance)) %>%
-    ungroup()
-
-  # Identify top N families by mean relative abundance across groups
-  top_families <- ps_agg %>%
-    group_by(Family_clean) %>%
-    summarise(mean_abund = mean(RelAbund), .groups = "drop") %>%
-    arrange(desc(mean_abund)) %>%
-    slice_head(n = top_n) %>%
-    pull(Family_clean)
-
-  # Categorize families and aggregate "Other"
-  ps_final <- ps_agg %>%
-    mutate(Family_display = ifelse(Family_clean %in% top_families,
-      Family_clean, "Other"
-    )) %>%
-    group_by(.data[[group_var]], Family_display) %>%
-    summarise(RelAbund = sum(RelAbund), .groups = "drop")
-
-  # Reorder for plotting (top families first, then Other)
-  ps_final$Family_display <- factor(ps_final$Family_display,
-    levels = c(top_families, "Other")
-  )
-
-  # Create plot with consistent color scale
-  p <- ggplot(ps_final, aes(
-    x = .data[[group_var]], y = RelAbund,
-    fill = Family_display
-  )) +
-    geom_bar(stat = "identity", position = "stack") +
-    scale_fill_manual(
-      values = GLOBAL_FAMILY_COLORS,
-      name = "Prey Family",
-      na.value = "#808080",
-      drop = FALSE
-    ) +
-    theme_minimal() +
-    theme(
-      axis.text.x = element_text(angle = 45, hjust = 1),
-      legend.position = "bottom",
-      legend.key.size = unit(0.35, "cm"),
-      legend.box = "vertical"
-    ) +
-    guides(fill = guide_legend(
-      ncol = 4, title.position = "top",
-      byrow = TRUE, nrow = 3
-    )) +
-    labs(title = title, x = group_var, y = "Relative Abundance") +
-    scale_y_continuous(labels = scales::percent)
-
-  return(p)
-}
-
-
-#' Variance partitioning for PERMANOVA
-#'
-#' @param beta_result Beta diversity result from run_beta_diversity_analysis()
-#' @param var1_formula Character, formula for first variable (e.g., "~ Region")
-#' @param var2_formula Character, formula for second variable (e.g., "~ Waveform_Type")
-#' @return List with varpart result and sequential PERMANOVA results
-variance_partition_permanova <- function(beta_result, var1_formula, var2_formula) {
-  dist_mat <- beta_result$distance
-  meta <- beta_result$metadata
-
-  # Method 1: varpart
-  varpart_result <- varpart(dist_mat,
-    as.formula(var1_formula),
-    as.formula(var2_formula),
-    data = meta
-  )
-
-  # Method 2: Sequential PERMANOVA (variable 1 first)
-  formula_seq1 <- paste(
-    "dist_mat", var1_formula, "+",
-    gsub("~\\s*", "", var2_formula)
-  )
-  perm_seq1 <- adonis2(as.formula(formula_seq1),
-    data = meta, permutations = 999, by = "terms"
-  )
-
-  # Method 3: Sequential PERMANOVA (variable 2 first)
-  formula_seq2 <- paste(
-    "dist_mat", var2_formula, "+",
-    gsub("~\\s*", "", var1_formula)
-  )
-  perm_seq2 <- adonis2(as.formula(formula_seq2),
-    data = meta, permutations = 999, by = "terms"
-  )
-
-  # Method 4: Marginal effects
-  formula_marginal <- paste(
-    "dist_mat", var1_formula, "+",
-    gsub("~\\s*", "", var2_formula)
-  )
-  perm_marginal <- adonis2(as.formula(formula_marginal),
-    data = meta, permutations = 999, by = "margin"
-  )
-
-  return(list(
-    varpart = varpart_result,
-    sequential_var1_first = perm_seq1,
-    sequential_var2_first = perm_seq2,
-    marginal = perm_marginal
-  ))
-}
-
-
-#' Calculate diet overlap using Schoener and Pianka indices
-#'
-#' @param ps phyloseq object
-#' @param group_var Character, grouping variable (e.g., "Species")
-#' @return List with Schoener and Pianka matrices, species_list, and mean_abundances
-calculate_diet_overlap <- function(ps, group_var) {
-  # Convert to relative abundance
-  ps_rel <- transform_sample_counts(ps, function(x) x / sum(x))
-
-  # Get OTU table (taxa as rows, samples as columns)
-  otu_mat <- as.matrix(otu_table(ps_rel))
-  if (!taxa_are_rows(ps_rel)) {
-    otu_mat <- t(otu_mat)
-  }
-
-  # Get metadata
-  meta <- data.frame(sample_data(ps_rel))
-
-  # Calculate mean abundance per group
-  groups <- unique(meta[[group_var]])
-  mean_abundances <- matrix(0, nrow = ntaxa(ps_rel), ncol = length(groups))
-  rownames(mean_abundances) <- taxa_names(ps_rel)
-  colnames(mean_abundances) <- groups
-
-  for (g in groups) {
-    samples_in_group <- rownames(meta)[meta[[group_var]] == g]
-    if (length(samples_in_group) == 1) {
-      mean_abundances[, g] <- otu_mat[, samples_in_group]
-    } else {
-      mean_abundances[, g] <- rowMeans(otu_mat[, samples_in_group, drop = FALSE])
-    }
-  }
-
-  # Capture species names from the mean_abundances matrix
-  # mean_abundances has: rows = taxa, columns = groups (species)
-  species_names <- colnames(mean_abundances)
-
-  # Calculate overlap indices
-  # NOTE: niche.overlap calculates overlap between COLUMNS
-  # mean_abundances has groups/species in columns, which is what we want
-  schoener <- niche.overlap(mean_abundances, method = "schoener")
-  pianka <- niche.overlap(mean_abundances, method = "pianka")
-
-  # CRITICAL: niche.overlap returns a dist object, convert to matrix
-  # dist objects have diagonal = 0 (for distances), but overlap indices should have diagonal = 1
-  schoener <- as.matrix(schoener)
-  pianka <- as.matrix(pianka)
-
-  # Set diagonal to 1 (perfect overlap with self)
-  diag(schoener) <- 1
-  diag(pianka) <- 1
-
-  # Assign species names as dimnames
-  rownames(schoener) <- species_names
-  colnames(schoener) <- species_names
-  rownames(pianka) <- species_names
-  colnames(pianka) <- species_names
-
-  return(list(
-    schoener = schoener,
-    pianka = pianka,
-    mean_abundances = mean_abundances,
-    species_list = species_names
-  ))
-}
-
 
 # ===== TURNOVER vs ABUNDANCE ANALYSIS =====
 
@@ -1458,110 +772,8 @@ partition_bray_curtis_turnover_abundance <- function(ps, group_var, group1, grou
 }
 
 
-#' Create heatmap showing shared ASV abundances across samples
-#'
-#' @param ps phyloseq object
-#' @param shared_asvs Character vector of ASVs to plot
-#' @param group_var Character, grouping variable (e.g., "Sex")
-#' @param test_results Data frame from test_shared_asv_abundances (optional)
-#' @param top_n Integer, max ASVs to show (default 30)
-#' @param title Character, plot title
-#' @return pheatmap object
-plot_asv_abundance_heatmap <- function(ps, shared_asvs, group_var,
-                                       test_results = NULL, top_n = 30,
-                                       title = "Shared ASV Abundances") {
-  # Get OTU table (taxa as rows)
-  otu_mat <- as.matrix(otu_table(ps))
-  if (!taxa_are_rows(ps)) {
-    otu_mat <- t(otu_mat)
-  }
-
-  # Get taxonomy
-  tax_df <- as.data.frame(tax_table(ps), stringsAsFactors = FALSE)
-
-  # Prioritize ASVs to plot
-  if (!is.null(test_results)) {
-    # First get significant ASVs
-    sig_asvs <- test_results$ASV[test_results$Significant]
-
-    # Then get top abundant non-significant to reach top_n
-    mean_abund <- rowMeans(otu_mat[shared_asvs, , drop = FALSE])
-    names(mean_abund) <- shared_asvs
-
-    # Remove significant ones from abundance ranking
-    nonsig_asvs <- setdiff(shared_asvs, sig_asvs)
-    nonsig_abund <- mean_abund[nonsig_asvs]
-    nonsig_abund <- sort(nonsig_abund, decreasing = TRUE)
-
-    # Combine: all significant + top abundant non-significant
-    n_to_add <- max(0, top_n - length(sig_asvs))
-    asvs_to_plot <- c(sig_asvs, names(head(nonsig_abund, n_to_add)))
-  } else {
-    # Just use top by mean abundance
-    mean_abund <- rowMeans(otu_mat[shared_asvs, , drop = FALSE])
-    asvs_to_plot <- names(sort(mean_abund, decreasing = TRUE)[1:min(top_n, length(shared_asvs))])
-  }
-
-  # Transform to relative abundance
-  plot_matrix <- otu_mat[asvs_to_plot, , drop = FALSE]
-  plot_matrix <- t(apply(plot_matrix, 1, function(x) x / sum(otu_mat) * 100))
-
-  # Add family names to row labels
-  row_labels <- sapply(asvs_to_plot, function(asv) {
-    fam <- tax_df[asv, "Family"]
-    if (is.na(fam) || fam == "") fam <- "Unknown"
-    fam_clean <- clean_family_name(fam)
-    paste0(substr(asv, 1, 8), " (", fam_clean, ")")
-  })
-  rownames(plot_matrix) <- row_labels
-
-  # Create column annotation
-  meta <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
-  annotation_col <- data.frame(
-    row.names = rownames(meta),
-    Group = meta[[group_var]]
-  )
-  colnames(annotation_col) <- group_var
-
-  # Create row annotation if test results provided
-  annotation_row <- NULL
-  if (!is.null(test_results)) {
-    sig_status <- ifelse(asvs_to_plot %in% test_results$ASV[test_results$Significant],
-      "Yes", "No"
-    )
-    annotation_row <- data.frame(
-      row.names = row_labels,
-      Significant = sig_status
-    )
-  }
-
-  # Create heatmap
-  pheatmap(plot_matrix,
-    scale = "row",
-    annotation_col = annotation_col,
-    annotation_row = annotation_row,
-    main = title,
-    fontsize_row = 6,
-    fontsize_col = 6,
-    clustering_distance_rows = "euclidean",
-    clustering_distance_cols = "euclidean"
-  )
-}
-
 
 # ===== SIMPER DRILL-DOWN ANALYSIS =====
-
-#' Subset phyloseq object to Chironomidae (legacy function)
-#'
-#' @param ps phyloseq object
-#' @param primerset_name Character, primer set label for output
-#' @return List with ps (subset phyloseq), metadata, n_asvs, or NULL if insufficient data
-subset_to_chironomidae <- function(ps, primerset_name = "") {
-  cat("\n", primerset_name, " - Subsetting to Chironomidae\n", sep = "")
-  result <- subset_to_family(ps, "Chironomidae", min_asvs = 2, min_samples = 5)
-  return(result)
-}
-
 
 #' Subset phyloseq object to a specific family
 #'
@@ -2191,4 +1403,80 @@ create_asv_twopanel_figure <- function(ps, simper_result, comparison_name,
     theme(legend.position = "bottom")
 
   return(combined)
+}
+
+
+# ===== CANONICAL SITE / REGION / FAMILY UTILITIES =====
+# Small utilities that were previously re-defined inline (and inconsistently)
+# across the step-07 analysis Rmds. Defined once here so every document shares
+# one implementation.
+
+#' Assign North/South region from a locality vector
+#'
+#' North = Mengono / Iboundji creeks; South = everything else. Robust to the
+#' "Mengono" vs "Mengono Creek" naming variants.
+#'
+#' @param locality Character vector of locality names
+#' @return factor with levels c("North", "South")
+assign_region <- function(locality) {
+  north <- c("Mengono Creek", "Iboundji Creek", "Mengono", "Iboundji")
+  factor(ifelse(locality %in% north, "North", "South"),
+    levels = c("North", "South")
+  )
+}
+
+
+#' Add a Region factor column to a phyloseq object's sample_data
+#'
+#' @param ps phyloseq object (must have a Locality_Name sample variable)
+#' @return phyloseq object with sample_data()$Region set (see assign_region)
+add_region_variable <- function(ps) {
+  meta <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
+  meta$Region <- assign_region(meta$Locality_Name)
+  sample_data(ps) <- sample_data(meta)
+  ps
+}
+
+
+#' Normalise locality/site strings so fish map to environmental data reliably
+#'
+#' Strips a trailing " Creek", folds the "Apassa" spelling variant to "Ipassa",
+#' and returns title case.
+#'
+#' @param x Character vector of locality/site names
+#' @return Character vector of normalised site keys
+normalize_locality <- function(x) {
+  x <- trimws(as.character(x))
+  x <- gsub("\\s*Creek$", "", x, ignore.case = TRUE)
+  x <- gsub("^Apassa$", "Ipassa", x, ignore.case = TRUE)
+  tools::toTitleCase(tolower(x))
+}
+
+
+#' Collapse a phyloseq object to a samples x Family count matrix
+#'
+#' tax_glom to Family (dropping ASVs with no Family assignment), clean the
+#' family names, drop unassigned/empty columns, and merge any duplicate family
+#' columns created by name cleaning. Uses NArm = TRUE to match the family-level
+#' beta-diversity convention (note aggregate_to_family() uses NArm = FALSE for
+#' composition plots, so this does its own tax_glom rather than reuse it).
+#'
+#' @param ps phyloseq object (tax_table must have a "Family" rank)
+#' @return numeric matrix, samples in rows, cleaned family names in columns
+family_count_matrix <- function(ps) {
+  psf <- tryCatch(tax_glom(ps, taxrank = "Family", NArm = TRUE),
+    error = function(e) NULL
+  )
+  if (is.null(psf)) {
+    stop("tax_glom to Family failed; check tax_table has a 'Family' rank.")
+  }
+  m <- as.matrix(otu_table(psf))
+  if (taxa_are_rows(psf)) m <- t(m) # samples as rows
+  tax <- as.data.frame(tax_table(psf))
+  fam_names <- vapply(tax[colnames(m), "Family"], clean_family_name,
+    character(1), USE.NAMES = FALSE
+  )
+  colnames(m) <- fam_names
+  m <- m[, !is.na(colnames(m)) & colnames(m) != "", drop = FALSE]
+  t(rowsum(t(m), group = colnames(m))) # merge cleaned-name duplicates
 }

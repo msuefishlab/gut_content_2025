@@ -287,7 +287,8 @@ cat("EOD PC scores available for", nrow(pc_scores), "P. kingsleyae fish\n")
 # Sex, and SL all come from ONE source: the diet phyloseq sample_data (single source
 # of truth for the conditioning factor and the permutation blocks).
 # `rank = "Family"` agglomerates ASVs to family before the distance (tax_glom with
-# NArm=TRUE, matching the family beta-diversity analysis in 05_simper); rank = NULL
+# NArm=TRUE, matching the family-level beta-diversity analysis in the SIMPER/selectivity
+# document, 10_pk_simper_selectivity.Rmd); rank = NULL
 # keeps the ASV-level table. Family level is coarser and less zero-inflated, so it
 # tends to give more stable dissimilarities at the cost of taxonomic resolution.
 #
@@ -442,7 +443,8 @@ for (m in names(diet_sets)) {
 
 ```{r dbrda-robustness-method}
 # dbrda is primary; capscale(sqrt.dist=TRUE) is the committed, pre-output echo (the
-# sqrt correction for Bray's non-Euclidean axes, as used in 05_simper). Concordant
+# sqrt correction for Bray's non-Euclidean axes, as used in the file-10 selectivity
+# analyses). Concordant
 # joint-block p across methods = the confirmatory number stands.
 run_confirm_capscale <- function(dat, label, nperm = 9999, seed = 1) {
   df   <- dat$df
@@ -562,8 +564,8 @@ The raw diet, one stacked bar per fish (relative abundance of prey families), fi
 into their creek panels. This is the underlying composition the dissimilarities above are
 computed from — it shows how much diet turnover is between-creek vs among fish within a creek,
 and which families dominate where. Family colours reuse the project-wide `GLOBAL_FAMILY_COLORS`
-palette; the 15 most abundant families are shown and the rest pooled as "Other" (same
-convention as `plot_composition_bars` in the diet pipeline).
+palette; the 15 most abundant families are shown and the rest pooled as "Other" (the same
+top-N + "Other" convention used across the diet composition figures).
 
 ```{r dbrda-fig-family-bars, fig.width=14, fig.height=6, warning=FALSE, message=FALSE}
 family_bars <- function(ps_pk, label, top_n = 15) {

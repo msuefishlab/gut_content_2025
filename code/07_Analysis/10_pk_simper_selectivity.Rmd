@@ -1,5 +1,5 @@
 ---
-title: "LEVEL 4 Supplement: SIMPER and Selectivity Analyses"
+title: "SIMPER and Prey-Selectivity Analyses (Paramormyrops kingsleyae)"
 author: "Gorsuch, Picq, Gallant"
 date: "`r Sys.Date()`"
 output:
@@ -38,14 +38,15 @@ knitr::opts_chunk$set(
 root <- rprojroot::find_root(".git/index")
 source(file.path(root, "code/07_Analysis/core_setup.R"))
 ```
-02
+
 # Overview
 
-This document contains focused analyses on:
-1. **SIMPER analyses (4.3b-g)**: Identifying prey families that drive waveform and regional dietary differences
-2. **Prey selectivity analyses (4.6-4.7)**: Testing whether compositional differences reflect active selection or passive availability
+This document contains two focused analyses of *Paramormyrops kingsleyae* diet:
 
-These sections are extracted from the comprehensive Level 4 analysis for detailed examination and manuscript preparation.
+1. **SIMPER (§4.3b–g)**: prey families that drive the waveform (BP vs TP) and regional (North vs South) dietary differences, with turnover-vs-abundance drill-downs.
+2. **Prey selectivity (§4.5–§4.9)**: whether the compositional differences reflect active selection or passive prey availability, using D-net environmental availability data.
+
+The selectivity track works on the availability-corrected, pooled-by-waveform **shared family set** throughout; §4.7 (individual-level model with site as a random effect) carries the inference.
 
 ---
 
@@ -56,22 +57,8 @@ This section creates the data objects needed for SIMPER and selectivity analyses
 ```{r data-prep}
 cat("=== DATA PREPARATION ===\n")
 
-# Add Region variable to phyloseq objects
-add_region_variable <- function(ps) {
-  meta <- data.frame(sample_data(ps))
-
-  # Define regions based on locality
-  # North: Mengono Creek, Iboundji Creek
-  # South: Bambomo Creek, Ipassa Creek
-  meta$Region <- ifelse(meta$Locality_Name %in% c("Mengono Creek", "Iboundji Creek"),
-    "North", "South"
-  )
-
-  # Update sample data
-  sample_data(ps) <- meta
-  return(ps)
-}
-
+# Add Region variable to phyloseq objects (assign_region / add_region_variable
+# are canonical helpers in gut_analysis_2026_helpers.R).
 ps1_pk <- add_region_variable(ps1_pk)
 ps2_pk <- add_region_variable(ps2_pk)
 
@@ -85,12 +72,7 @@ if (taxa_are_rows(ps1_pk)) {
 }
 
 meta1_pk_beta <- data.frame(sample_data(ps1_pk), stringsAsFactors = FALSE)
-meta1_pk_beta$Region <- factor(
-  ifelse(meta1_pk_beta$Locality_Name %in% c("Mengono Creek", "Iboundji Creek"),
-    "North", "South"
-  ),
-  levels = c("North", "South")
-)
+meta1_pk_beta$Region <- assign_region(meta1_pk_beta$Locality_Name)
 meta1_pk_beta$Waveform_Type <- factor(meta1_pk_beta$Waveform_Type)
 rownames(meta1_pk_beta) <- rownames(otu1_pk)
 dist1_pk <- vegdist(otu1_pk, method = "bray")
@@ -104,12 +86,7 @@ if (taxa_are_rows(ps2_pk)) {
 }
 
 meta2_pk_beta <- data.frame(sample_data(ps2_pk), stringsAsFactors = FALSE)
-meta2_pk_beta$Region <- factor(
-  ifelse(meta2_pk_beta$Locality_Name %in% c("Mengono Creek", "Iboundji Creek"),
-    "North", "South"
-  ),
-  levels = c("North", "South")
-)
+meta2_pk_beta$Region <- assign_region(meta2_pk_beta$Locality_Name)
 meta2_pk_beta$Waveform_Type <- factor(meta2_pk_beta$Waveform_Type)
 rownames(meta2_pk_beta) <- rownames(otu2_pk)
 dist2_pk <- vegdist(otu2_pk, method = "bray")
@@ -794,7 +771,7 @@ if (!is.null(simper_region_ps2) && !is.null(simper_region_ps2$simper)) {
 
 ---
 
-## 4.5 Fair Baseline: Family-Level Composition (added revision)
+## 4.5 Fair Baseline: Family-Level Composition
 
 **Why this section exists.** The headline "fourfold amplification" contrasts the
 waveform effect on *raw diet composition* (R² ≈ 0.05–0.06) with the waveform effect
@@ -822,44 +799,18 @@ suppressPackageStartupMessages({
   library(vegan); library(dplyr); library(tidyr)
 })
 
-## ---- shared helpers (defined here; reused by 4.6b) ----
+## ---- shared helpers (defined here; reused by 4.6) ----
 
-# Collapse a phyloseq object to a samples x Family count matrix.
-# ASVs lacking a Family assignment are dropped (consistent with family-level analysis).
-family_matrix <- function(ps) {
-  psf <- tryCatch(tax_glom(ps, taxrank = "Family", NArm = TRUE),
-                  error = function(e) NULL)
-  if (is.null(psf)) stop("tax_glom to Family failed; check tax_table has a 'Family' rank.")
-  m <- as.matrix(otu_table(psf))
-  if (taxa_are_rows(psf)) m <- t(m)                 # samples as rows
-  tax <- as.data.frame(tax_table(psf))
-  # clean_family_name is scalar; vectorise over the family column
-  fam_names <- vapply(tax[colnames(m), "Family"], clean_family_name,
-                      character(1), USE.NAMES = FALSE)
-  colnames(m) <- fam_names
-  m <- m[, !is.na(colnames(m)) & colnames(m) != "", drop = FALSE]
-  # merge any duplicate family columns created by name cleaning
-  m <- t(rowsum(t(m), group = colnames(m)))
-  m
-}
+# family_count_matrix() (samples x Family count matrix) and normalize_locality()
+# (site-name normaliser) are canonical helpers in gut_analysis_2026_helpers.R.
 
 # Metadata with a clean Region factor; robust to "Mengono" vs "Mengono Creek".
 pk_meta <- function(ps) {
   md <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
   md$SampleID <- rownames(md)
-  north <- c("Mengono Creek", "Iboundji Creek", "Mengono", "Iboundji")
-  md$Region <- factor(ifelse(md$Locality_Name %in% north, "North", "South"),
-                      levels = c("North", "South"))
+  md$Region <- assign_region(md$Locality_Name)
   md$Waveform_Type <- factor(md$Waveform_Type)
   md
-}
-
-# Normalise locality/site strings so fish map to environmental data reliably.
-norm_loc <- function(x) {
-  x <- trimws(as.character(x))
-  x <- gsub("\\s*Creek$", "", x, ignore.case = TRUE)
-  x <- gsub("^Apassa$", "Ipassa", x, ignore.case = TRUE)  # spelling variant seen in mapping
-  tools::toTitleCase(tolower(x))
 }
 
 # Pull waveform (or other term) R2 and p from an adonis2 marginal fit.
@@ -892,7 +843,7 @@ run_composition_baselines <- function(ps, common_families = NULL) {
   fit_asv <- safe_adonis(vegdist(asv, "bray"), data = md)
 
   # Family-level Bray-Curtis (THE fair baseline)
-  fam <- family_matrix(ps)[md$SampleID, , drop = FALSE]
+  fam <- family_count_matrix(ps)[md$SampleID, , drop = FALSE]
   fam_all <- fam[, colSums(fam) > 0, drop = FALSE]
   fit_fam <- safe_adonis(vegdist(fam_all, "bray"), data = md)
 
@@ -915,7 +866,7 @@ run_composition_baselines <- function(ps, common_families = NULL) {
        asv = fit_asv, fam_bc = fit_fam, fam_pa = fit_famPA, fam_bc_common = fit_fam_common)
 }
 
-# Note: the shared (pooled-by-waveform) family set is computed in 4.6b and passed back to
+# Note: the shared (pooled-by-waveform) family set is computed in 4.6 and passed back to
 # this function there (as `common_families`) for the shared-set baseline row of the
 # reconciliation table; the whole-family baselines below are the primary "fair" numbers.
 base_ps1 <- run_composition_baselines(ps1_pk)
@@ -938,7 +889,7 @@ cat("\nRead the waveform R2 rows across these. If Family Bray-Curtis is already\
 
 ---
 
-## 4.5c Premise check: can prey availability be pooled to the *region*? (added revision)
+## 4.5c Premise check: can prey availability be pooled to the *region*?
 
 **Why this section exists.** BP and TP fish never share a site, so any within-region
 BP-vs-TP preference test must borrow a *shared availability baseline* from the region.
@@ -954,7 +905,7 @@ cat("=== LEVEL 4.5c: WITHIN- vs BETWEEN-REGION AVAILABILITY ===\n\n")
 
 suppressPackageStartupMessages({ library(vegan); library(dplyr); library(tidyr) })
 
-## ---- EDITABLE region mapping (keys = norm_loc site names) --------------------
+## ---- EDITABLE region mapping (keys = normalize_locality site names) ----------
 ## Derived from the FISH metadata convention used throughout this document
 ## (North = Mengono, Iboundji; South = everything else).
 ## NOTE: Bale (South / TP) is intentionally EXCLUDED from this premise check.
@@ -966,13 +917,10 @@ region_map <- c(Bambomo = "South", Ipassa = "South",
 drop_sites <- setdiff(c("Bale", "Bambomo", "Ipassa", "Mengono", "Iboundji"),
                       names(region_map))  # documented, for the log below
 
-## norm_loc() and pk_meta() are defined in 4.5; provide fallbacks if run alone.
+## normalize_locality() is a canonical helper (always sourced). pk_meta() is defined
+## in 4.5; provide a fallback if this chunk is run alone.
 ## (is.function guard: core_setup.R also binds `pk_meta` to a *data frame*, so a
 ## plain exists() check would wrongly skip the fallback.)
-if (!exists("norm_loc") || !is.function(norm_loc)) norm_loc <- function(x) {
-  x <- trimws(as.character(x)); x <- gsub("\\s*Creek$", "", x, ignore.case = TRUE)
-  x <- gsub("^Apassa$", "Ipassa", x, ignore.case = TRUE); tools::toTitleCase(tolower(x))
-}
 if (!exists("pk_meta") || !is.function(pk_meta)) pk_meta <- function(ps) {
   md <- data.frame(sample_data(ps), stringsAsFactors = FALSE); md$SampleID <- rownames(md); md
 }
@@ -981,7 +929,7 @@ if (!exists("pk_meta") || !is.function(pk_meta)) pk_meta <- function(ps) {
 m1 <- pk_meta(ps1_pk); m1$PS <- "PS1"; m2 <- pk_meta(ps2_pk); m2$PS <- "PS2"
 kc <- c("SampleID", "Locality_Name", "Waveform_Type", "PS")
 fish <- rbind(m1[, kc], m2[, kc])
-fish$SiteKey <- norm_loc(fish$Locality_Name)
+fish$SiteKey <- normalize_locality(fish$Locality_Name)
 fish <- fish[fish$SiteKey %in% names(region_map), ]   # drop excluded sites (Bale)
 fish$Region  <- region_map[fish$SiteKey]
 if (length(drop_sites))
@@ -1006,7 +954,7 @@ if (!"Name" %in% colnames(env_raw)) colnames(env_raw)[1] <- "Name"
 env_av <- env_raw %>%
   mutate(Count = suppressWarnings(as.numeric(Count)),
          Family = sapply(Family, clean_family_name),
-         SiteKey = norm_loc(Name), Coll = Site) %>%
+         SiteKey = normalize_locality(Name), Coll = Site) %>%
   filter(!is.na(Family), !is.na(Count), Count > 0) %>%
   filter(SiteKey %in% names(region_map))   # drop excluded sites (Bale)
 
@@ -1043,7 +991,7 @@ tp_fams <- names(which(colSums(mat[tp_sites, , drop = FALSE]) > 0))
 shared_fams <- sort(intersect(bp_fams, tp_fams))
 cat(sprintf("\nPooled-by-waveform family accounting (Bale excluded): BP-env %d | TP-env %d | shared %d\n",
             length(bp_fams), length(tp_fams), length(shared_fams)))
-cat("  (For reference, with Bale INCLUDED these are 15 / 46 / 11 — the 4.6b shared set.\n",
+cat("  (For reference, with Bale INCLUDED these are 15 / 46 / 11 — the 4.6 shared set.\n",
     "   Bale is a TP site, so dropping it only reduces the TP-env family pool.)\n", sep = "")
 
 ## ---- STEP 4: Bray-Curtis + within vs between summary -------------------------
@@ -1120,444 +1068,17 @@ cat("=> The premise is NOT supported. In the North, the BP and TP sites whose av
     "   similar, and one creek sampled twice is nearly as dissimilar as two different creeks.\n",
     "   Pooling availability to region would hand each fish a baseline neither the BP nor the\n",
     "   TP site actually saw, re-introducing the site/availability confound the analysis aims\n",
-    "   to remove. This is why 4.6b pools availability by WAVEFORM on the shared set, not by\n",
+    "   to remove. This is why 4.6 pools availability by WAVEFORM on the shared set, not by\n",
     "   region. (Note n = 4 sites: descriptive, but the direction is unambiguous.)\n", sep = "")
 cat("==========================================================================\n")
 ```
 
 ---
 
-## 4.6 Prey Selectivity Analysis (ORIGINAL — superseded; retained for comparison)
+## 4.6 Corrected & Availability-Invariant Selectivity (construction)
 
-> **Caveat (revision).** The PERMANOVA in this section builds the individual selectivity
-> matrix with `pivot_wider(..., values_fill = 0)`. In Ivlev's *E*, **0 is not "missing"** —
-> it means "fed exactly in proportion to availability." Filling undetected families with 0
-> makes the Euclidean distance between two fish dominated by *which families are present*
-> rather than by preference strength, so this analysis partly re-encodes family composition.
-> It also pools four sites (fully confounded with waveform) whose family spaces differ,
-> creating cross-site structural zeros. **Use the corrected analysis in Section 4.6b for
-> inference.** This block is kept only so the original and corrected numbers can be compared.
-
-Integrate environmental prey availability data to distinguish between:
-1. **Compositional differences**: BP and TP eat different prey
-2. **Selectivity differences**: BP and TP show different preferences for the same available prey
-
-This requires D-frame net data from the field sites. If available, calculate Ivlev's electivity index (E) and test whether selectivity profiles differ between waveforms.
-
-```{r level4-selectivity, fig.width=12, fig.height=10}
-cat("=== LEVEL 4.6: PREY SELECTIVITY ANALYSIS ===\n\n")
-
-# Check if environmental data is available
-env_file <- file.path(root, "input_data", "gabon_inverts_compiled_cleaned_2026_final.csv")
-
-if (file.exists(env_file)) {
-  cat("Environmental prey availability data found.\n")
-  cat("Loading and processing...\n\n")
-
-  # Load environmental data
-  # (Encoding-only robustness fix — analysis unchanged. The CSV carries a UTF-8 BOM that
-  # renames the first column "X...Name" under some locales, which broke `select(Site = Name)`
-  # and aborted the knit before the corrected 4.6b could run.)
-  env_raw <- tryCatch(
-    read.csv(env_file, stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM"),
-    error = function(e) read.csv(env_file, stringsAsFactors = FALSE))
-  colnames(env_raw) <- trimws(colnames(env_raw))
-  if (!"Name" %in% colnames(env_raw)) colnames(env_raw)[1] <- "Name"
-
-  # Clean and aggregate environmental data
-  env_data <- env_raw %>%
-    mutate(Count = as.numeric(Count)) %>%
-    mutate(Family_clean = sapply(Family, clean_family_name)) %>%
-    filter(!is.na(Family_clean), !is.na(Count), Count > 0) %>%
-    select(Site = Name, Family = Family_clean, Count)
-
-  # Map locality names to site names in environmental data
-  # This mapping depends on your data - adjust as needed
-  locality_to_site <- c(
-    "Bambomo" = "Bambomo Creek",
-    "Apassa" = "Ipassa Creek",
-    "Mengono" = "Mengono Creek",
-    "Iboundji" = "Iboundji Creek"
-  )
-
-  # Get family-level gut contents for P. kingsleyae
-  ps1_pk_family_counts <- extract_family_counts(ps1_pk)
-  ps2_pk_family_counts <- extract_family_counts(ps2_pk)
-
-  # Add metadata
-  meta1_sel <- data.frame(sample_data(ps1_pk))
-  meta1_sel$SampleID <- rownames(meta1_sel)
-
-  meta2_sel <- data.frame(sample_data(ps2_pk))
-  meta2_sel$SampleID <- rownames(meta2_sel)
-
-  ps1_pk_family_counts <- ps1_pk_family_counts %>%
-    left_join(
-      meta1_sel %>%
-        select(SampleID, Locality_Name, Waveform_Type, Region),
-      by = "SampleID"
-    )
-
-  ps2_pk_family_counts <- ps2_pk_family_counts %>%
-    left_join(
-      meta2_sel %>%
-        select(SampleID, Locality_Name, Waveform_Type, Region),
-      by = "SampleID"
-    )
-
-  # Function to calculate selectivity for an individual fish
-  calc_individual_selectivity <- function(sample_id, diet_data, env_data_site, metadata) {
-    # Get diet for this individual fish
-    diet_individual <- diet_data %>%
-      filter(SampleID == sample_id)
-
-    if (nrow(diet_individual) == 0) {
-      return(NULL)
-    }
-
-    # Calculate selectivity
-    selectivity <- calculate_selectivity(
-      diet_counts = diet_individual %>% select(Family, Count),
-      env_counts = env_data_site %>% select(Family, Count)
-    )
-
-    # Add metadata
-    meta_row <- metadata[metadata$SampleID == sample_id, ]
-    selectivity$SampleID <- sample_id
-    selectivity$Locality <- meta_row$Locality_Name
-    selectivity$Waveform <- meta_row$Waveform_Type
-    selectivity$Region <- meta_row$Region
-
-    return(selectivity)
-  }
-
-  # Calculate selectivity for EACH INDIVIDUAL FISH
-  selectivity_results_ps1 <- list()
-  selectivity_results_ps2 <- list()
-
-  # Get unique samples with locality info
-  samples_ps1 <- ps1_pk_family_counts %>%
-    distinct(SampleID, Locality_Name, Waveform_Type, Region)
-
-  for (i in 1:nrow(samples_ps1)) {
-    sample_id <- samples_ps1$SampleID[i]
-    locality <- samples_ps1$Locality_Name[i]
-
-    # Get site name for environmental data
-    site_name <- locality_to_site[locality]
-    if (is.na(site_name)) next
-
-    # Get environmental data for this site
-    env_site <- env_data %>% filter(Site == site_name)
-    if (nrow(env_site) == 0) next
-
-    # Calculate selectivity for this individual
-    selectivity <- calc_individual_selectivity(
-      sample_id = sample_id,
-      diet_data = ps1_pk_family_counts,
-      env_data_site = env_site,
-      metadata = meta1_sel
-    )
-
-    if (!is.null(selectivity)) {
-      selectivity_results_ps1[[sample_id]] <- selectivity
-    }
-  }
-
-  # Combine results
-  if (length(selectivity_results_ps1) > 0) {
-    selectivity_ps1_df <- bind_rows(selectivity_results_ps1)
-
-    cat("PRIMERSET 1 - Selectivity Analysis (Individual-level):\n")
-    cat("  Individuals analyzed:", n_distinct(selectivity_ps1_df$SampleID), "\n")
-    cat("  Total family-individual combinations:", nrow(selectivity_ps1_df), "\n\n")
-
-    # Summary statistics by Waveform
-    cat("Mean Ivlev's E by Waveform:\n")
-    selectivity_summary_ps1 <- selectivity_ps1_df %>%
-      group_by(Waveform, Region) %>%
-      summarise(
-        n_individuals = n_distinct(SampleID),
-        n_families = n_distinct(Family),
-        mean_E = mean(Ivlev_E, na.rm = TRUE),
-        mean_abs_E = mean(abs(Ivlev_E), na.rm = TRUE),
-        n_preference = sum(Selection_Type == "Preference"),
-        n_avoidance = sum(Selection_Type == "Avoidance"),
-        .groups = "drop"
-      )
-
-    print(selectivity_summary_ps1)
-
-    # Test: Do BP and TP differ in selectivity profiles?
-    # Create wide matrix of Ivlev's E values (one row per individual)
-    selectivity_wide_ps1 <- selectivity_ps1_df %>%
-      select(SampleID, Region, Waveform, Locality, Family, Ivlev_E) %>%
-      group_by(SampleID, Region, Waveform, Locality, Family) %>%
-      summarise(Ivlev_E = mean(Ivlev_E, na.rm = TRUE), .groups = "drop") %>%
-      pivot_wider(names_from = Family, values_from = Ivlev_E, values_fill = 0)
-
-    if (nrow(selectivity_wide_ps1) > 3) { # Need at least 4 samples
-      selectivity_matrix_ps1 <- as.matrix(selectivity_wide_ps1[, -(1:4)])
-      rownames(selectivity_matrix_ps1) <- selectivity_wide_ps1$SampleID
-
-      selectivity_meta_ps1 <- selectivity_wide_ps1 %>%
-        select(SampleID, Region, Waveform, Locality)
-
-      # Distance matrix
-      selectivity_dist_ps1 <- vegdist(selectivity_matrix_ps1, method = "euclidean")
-
-      # PERMANOVA: Does waveform predict selectivity?
-      cat("\n\nPERMANOVA: Individual Selectivity ~ Waveform + Region\n")
-      cat("Sample size: ", nrow(selectivity_meta_ps1), " individuals\n")
-
-      if (n_distinct(selectivity_meta_ps1$Waveform) > 1 &&
-        n_distinct(selectivity_meta_ps1$Region) > 0) {
-        # Check degrees of freedom
-        n_samples <- nrow(selectivity_meta_ps1)
-        n_waveforms <- n_distinct(selectivity_meta_ps1$Waveform)
-        n_regions <- n_distinct(selectivity_meta_ps1$Region)
-        model_df <- (n_waveforms - 1) + (n_regions - 1)
-        residual_df <- n_samples - model_df - 1
-
-        cat("Model df:", model_df, ", Residual df:", residual_df, "\n\n")
-
-        if (residual_df > 0) {
-          perm_selectivity_ps1 <- adonis2(
-            selectivity_dist_ps1 ~ Waveform + Region,
-            data = selectivity_meta_ps1,
-            permutations = 999,
-            by = "margin"
-          )
-          print(perm_selectivity_ps1)
-
-          cat("\nInterpretation:\n")
-          if (!is.na(perm_selectivity_ps1$`Pr(>F)`[1]) &&
-            perm_selectivity_ps1$`Pr(>F)`[1] < 0.05) {
-            cat("Waveform DOES predict selectivity (p < 0.05)\n")
-            cat("→ BP and TP show different prey preferences\n")
-          } else {
-            cat("Waveform does NOT predict selectivity (p >= 0.05)\n")
-            cat("→ BP and TP show similar prey preferences\n")
-            cat("   (compositional differences driven by availability, not selection)\n")
-          }
-        } else {
-          cat("No residual component - insufficient samples for this model.\n")
-          cat("Try testing Waveform alone:\n\n")
-
-          perm_selectivity_wf_ps1 <- adonis2(
-            selectivity_dist_ps1 ~ Waveform,
-            data = selectivity_meta_ps1,
-            permutations = 999
-          )
-          print(perm_selectivity_wf_ps1)
-        }
-      } else {
-        cat("Insufficient waveform variation for PERMANOVA.\n")
-      }
-
-      # PCoA visualization
-      pcoa_sel_ps1 <- cmdscale(selectivity_dist_ps1, eig = TRUE, k = 2)
-
-      pcoa_sel_df_ps1 <- data.frame(
-        PCoA1 = pcoa_sel_ps1$points[, 1],
-        PCoA2 = pcoa_sel_ps1$points[, 2],
-        selectivity_meta_ps1
-      )
-
-      p_selectivity_ps1 <- ggplot(
-        pcoa_sel_df_ps1,
-        aes(
-          x = PCoA1, y = PCoA2,
-          color = Waveform, shape = Region
-        )
-      ) +
-        geom_point(size = 4, alpha = 0.7) +
-        theme_minimal() +
-        scale_color_brewer(palette = "Set1") +
-        labs(
-          title = "PS1: Individual Prey Selectivity Profiles (BP vs. TP)",
-          subtitle = "PCoA on Ivlev's E values (each point = one fish)",
-          color = "Waveform",
-          shape = "Region"
-        )
-
-      print(p_selectivity_ps1)
-    } else {
-      cat("Insufficient samples for PERMANOVA (need at least 4 individuals).\n")
-    }
-  } else {
-    cat("Could not calculate selectivity for PS1 (no matching environmental data)\n")
-  }
-
-  # ===== PRIMERSET 2 ANALYSIS =====
-
-  # Get unique samples with locality info for PS2
-  samples_ps2 <- ps2_pk_family_counts %>%
-    distinct(SampleID, Locality_Name, Waveform_Type, Region)
-
-  for (i in 1:nrow(samples_ps2)) {
-    sample_id <- samples_ps2$SampleID[i]
-    locality <- samples_ps2$Locality_Name[i]
-
-    # Get site name for environmental data
-    site_name <- locality_to_site[locality]
-    if (is.na(site_name)) next
-
-    # Get environmental data for this site
-    env_site <- env_data %>% filter(Site == site_name)
-    if (nrow(env_site) == 0) next
-
-    # Calculate selectivity for this individual
-    selectivity <- calc_individual_selectivity(
-      sample_id = sample_id,
-      diet_data = ps2_pk_family_counts,
-      env_data_site = env_site,
-      metadata = meta2_sel
-    )
-
-    if (!is.null(selectivity)) {
-      selectivity_results_ps2[[sample_id]] <- selectivity
-    }
-  }
-
-  # Combine and analyze PS2 results
-  if (length(selectivity_results_ps2) > 0) {
-    selectivity_ps2_df <- bind_rows(selectivity_results_ps2)
-
-    cat("\n\n==============================================\n")
-    cat("PRIMERSET 2 - Selectivity Analysis (Individual-level):\n")
-    cat("  Individuals analyzed:", n_distinct(selectivity_ps2_df$SampleID), "\n")
-    cat(
-      "  Total family-individual combinations:",
-      nrow(selectivity_ps2_df), "\n\n"
-    )
-
-    # Summary statistics by Waveform
-    cat("Mean Ivlev's E by Waveform:\n")
-    selectivity_summary_ps2 <- selectivity_ps2_df %>%
-      group_by(Waveform, Region) %>%
-      summarise(
-        n_individuals = n_distinct(SampleID),
-        n_families = n_distinct(Family),
-        mean_E = mean(Ivlev_E, na.rm = TRUE),
-        mean_abs_E = mean(abs(Ivlev_E), na.rm = TRUE),
-        n_preference = sum(Selection_Type == "Preference"),
-        n_avoidance = sum(Selection_Type == "Avoidance"),
-        .groups = "drop"
-      )
-
-    print(selectivity_summary_ps2)
-
-    # Create wide matrix for PERMANOVA
-    selectivity_wide_ps2 <- selectivity_ps2_df %>%
-      select(SampleID, Region, Waveform, Locality, Family, Ivlev_E) %>%
-      group_by(SampleID, Region, Waveform, Locality, Family) %>%
-      summarise(Ivlev_E = mean(Ivlev_E, na.rm = TRUE), .groups = "drop") %>%
-      pivot_wider(names_from = Family, values_from = Ivlev_E, values_fill = 0)
-
-    if (nrow(selectivity_wide_ps2) > 3) {
-      selectivity_matrix_ps2 <- as.matrix(selectivity_wide_ps2[, -(1:4)])
-      rownames(selectivity_matrix_ps2) <- selectivity_wide_ps2$SampleID
-
-      selectivity_meta_ps2 <- selectivity_wide_ps2 %>%
-        select(SampleID, Region, Waveform, Locality)
-
-      # Distance matrix
-      selectivity_dist_ps2 <- vegdist(selectivity_matrix_ps2, method = "euclidean")
-
-      # PERMANOVA
-      cat("\n\nPERMANOVA: Individual Selectivity ~ Waveform + Region\n")
-      cat("Sample size: ", nrow(selectivity_meta_ps2), " individuals\n")
-
-      if (n_distinct(selectivity_meta_ps2$Waveform) > 1 &&
-        n_distinct(selectivity_meta_ps2$Region) > 0) {
-        n_samples <- nrow(selectivity_meta_ps2)
-        n_waveforms <- n_distinct(selectivity_meta_ps2$Waveform)
-        n_regions <- n_distinct(selectivity_meta_ps2$Region)
-        model_df <- (n_waveforms - 1) + (n_regions - 1)
-        residual_df <- n_samples - model_df - 1
-
-        cat("Model df:", model_df, ", Residual df:", residual_df, "\n\n")
-
-        if (residual_df > 0) {
-          perm_selectivity_ps2 <- adonis2(
-            selectivity_dist_ps2 ~ Waveform + Region,
-            data = selectivity_meta_ps2,
-            permutations = 999,
-            by = "margin"
-          )
-          print(perm_selectivity_ps2)
-
-          cat("\nInterpretation:\n")
-          if (!is.na(perm_selectivity_ps2$`Pr(>F)`[1]) &&
-            perm_selectivity_ps2$`Pr(>F)`[1] < 0.05) {
-            cat("Waveform DOES predict selectivity (p < 0.05)\n")
-            cat("→ BP and TP show different prey preferences\n")
-          } else {
-            cat("Waveform does NOT predict selectivity (p >= 0.05)\n")
-            cat("→ BP and TP show similar prey preferences\n")
-          }
-        } else {
-          cat("No residual component - insufficient samples for this model.\n")
-          cat("Try testing Waveform alone:\n\n")
-
-          perm_selectivity_wf_ps2 <- adonis2(
-            selectivity_dist_ps2 ~ Waveform,
-            data = selectivity_meta_ps2,
-            permutations = 999
-          )
-          print(perm_selectivity_wf_ps2)
-        }
-      } else {
-        cat("Insufficient waveform variation for PERMANOVA.\n")
-      }
-
-      # PCoA visualization
-      pcoa_sel_ps2 <- cmdscale(selectivity_dist_ps2, eig = TRUE, k = 2)
-
-      pcoa_sel_df_ps2 <- data.frame(
-        PCoA1 = pcoa_sel_ps2$points[, 1],
-        PCoA2 = pcoa_sel_ps2$points[, 2],
-        selectivity_meta_ps2
-      )
-
-      p_selectivity_ps2 <- ggplot(
-        pcoa_sel_df_ps2,
-        aes(
-          x = PCoA1, y = PCoA2,
-          color = Waveform, shape = Region
-        )
-      ) +
-        geom_point(size = 4, alpha = 0.7) +
-        theme_minimal() +
-        scale_color_brewer(palette = "Set1") +
-        labs(
-          title = "PS2: Individual Prey Selectivity Profiles (BP vs. TP)",
-          subtitle = "PCoA on Ivlev's E values (each point = one fish)",
-          color = "Waveform",
-          shape = "Region"
-        )
-
-      print(p_selectivity_ps2)
-    } else {
-      cat("Insufficient samples for PERMANOVA (need at least 4 individuals).\n")
-    }
-  } else {
-    cat("Could not calculate selectivity for PS2 (no matching environmental data)\n")
-  }
-} else {
-  cat("Environmental prey availability data not found at:\n")
-  cat(env_file, "\n\n")
-  cat("Skipping prey selectivity analysis.\n")
-  cat("This analysis requires D-frame net collection data.\n")
-}
-```
-
----
-
-## 4.6b Corrected & Availability-Invariant Selectivity (added revision) — **use for inference**
-
-**This supersedes 4.6.** It fixes the artifact that produced the "fourfold amplification"
+This section builds the availability-corrected selectivity indices on an identifiable
+footing, fixing the artifact that produced the earlier "fourfold amplification"
 headline (waveform R² ≈ 0.26–0.34 in selectivity space vs ≈ 0.05–0.06 in composition space).
 That number came from three problems, all corrected here:
 
@@ -1595,12 +1116,12 @@ every effect is marginal. But the `adonis2` here is run at the **individual-fish
 (n = 97 / 77), which is **pseudoreplication** — selectivity is anchored to a *site-level*
 availability vector, so fish within a site are not independent, and the resulting p-values are
 anti-conservative. **Treat this chunk as the availability-corrected *construction* of the
-shared-set indices; the correctly-specified inference (site as a random effect) is in §4.6c.**
+shared-set indices; the correctly-specified inference (site as a random effect) is in §4.7.**
 The reconciliation table (next chunk) assembles every waveform R² on a common footing so the
-resolution/metric/zero-fill artifacts can be separated — but read its p-values through §4.6c.
+resolution/metric/zero-fill artifacts can be separated — but read its p-values through §4.7.
 
 ```{r level4-selectivity-corrected, fig.width=11, fig.height=8}
-cat("=== LEVEL 4.6b: CORRECTED SELECTIVITY (pooled-by-waveform shared set) ===\n\n")
+cat("=== LEVEL 4.6: CORRECTED SELECTIVITY (pooled-by-waveform shared set) ===\n\n")
 
 suppressPackageStartupMessages({
   library(vegan); library(dplyr); library(tidyr); library(cluster)
@@ -1625,7 +1146,7 @@ if (!exists("env_data")) {
 
 # site x family availability (raw counts; normalised within the shared set later)
 env_avail <- env_data %>%
-  mutate(SiteKey = norm_loc(Site)) %>%
+  mutate(SiteKey = normalize_locality(Site)) %>%
   group_by(SiteKey, Family) %>%
   summarise(Count = sum(Count), .groups = "drop")
 
@@ -1634,7 +1155,7 @@ env_avail <- env_data %>%
 # so a fish's waveform is a site-level property.
 site_wf <- rbind(pk_meta(ps1_pk), pk_meta(ps2_pk)) %>%
   filter(Waveform_Type %in% c("BP", "TP")) %>%
-  mutate(SiteKey = norm_loc(Locality_Name)) %>%
+  mutate(SiteKey = normalize_locality(Locality_Name)) %>%
   distinct(SiteKey, Waveform_Type)
 
 # localities with fish but no environmental match are silently skipped otherwise:
@@ -1679,8 +1200,8 @@ compute_selectivity_corrected <- function(ps) {
   if (length(shared_families) < 2) return(NULL)   # guard: nothing identifiable
   md <- pk_meta(ps)
   md <- md[md$Waveform_Type %in% c("BP", "TP"), ]
-  md$SiteKey <- norm_loc(md$Locality_Name)
-  fam <- family_matrix(ps)
+  md$SiteKey <- normalize_locality(md$Locality_Name)
+  fam <- family_count_matrix(ps)
 
   E_rows <- list(); A_rows <- list(); ids <- character(0)
   for (i in seq_len(nrow(md))) {
@@ -1811,13 +1332,13 @@ recon <- rbind(
 )
 
 print(kable(recon,
-  caption = "Waveform (WF) and Region (Reg) R2 across resolutions, metrics, and transforms, both primer sets, INDIVIDUAL-level marginal PERMANOVA (999 perms) -- effect sizes on a common footing, NOT inference (these are pseudoreplicated; see 4.6c for the site-random test). The apples-to-apples comparison is row 3 -> rows 5/6: same resolution, same 11-family shared set, same predictors, so any change is the availability transform ALONE. Rows 1->2 isolate the resolution+metric effect the original 'fourfold' claim mis-attributed to availability (WF R2 barely moves: PS1 0.066->0.080, PS2 0.062->0.034). Negative partial WF R2 in the Gower rows is a non-Euclidean-Gower marginal artifact indicating Waveform adds ~0 beyond Region.",
+  caption = "Waveform (WF) and Region (Reg) R2 across resolutions, metrics, and transforms, both primer sets, INDIVIDUAL-level marginal PERMANOVA (999 perms) -- effect sizes on a common footing, NOT inference (these are pseudoreplicated; see 4.7 for the site-random test). The apples-to-apples comparison is row 3 -> rows 5/6: same resolution, same 11-family shared set, same predictors, so any change is the availability transform ALONE. Rows 1->2 isolate the resolution+metric effect the original 'fourfold' claim mis-attributed to availability (WF R2 barely moves: PS1 0.066->0.080, PS2 0.062->0.034). Negative partial WF R2 in the Gower rows is a non-Euclidean-Gower marginal artifact indicating Waveform adds ~0 beyond Region.",
   booktabs = TRUE, digits = 3) %>%
   kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE,
                 font_size = 9) %>%
   kableExtra::column_spec(1, width = "9em"))
 
-cat("\nHow to read this table (effect sizes only; for inference see 4.6c):\n")
+cat("\nHow to read this table (effect sizes only; for inference see 4.7):\n")
 cat(" * Rows 1->2 (ASV -> Family Bray-Curtis): resolution + metric only. WF R2 barely changes,\n")
 cat("   so the original 'fourfold amplification' was NOT the availability correction -- that\n")
 cat("   framing conflated resolution + metric + zero-fill and is the artifact this doc corrects.\n")
@@ -1826,7 +1347,7 @@ cat("   availability-corrected shared-set effect does NOT amplify over compositi
 cat("   dominates every space (Reg R2 0.3-0.66) -- consistent with selectivity being site-driven.\n")
 cat(" * CAVEAT: these R2/p are individual-level (pseudoreplicated). They quantify effect size on\n")
 cat("   a common footing but must NOT be read as significance tests. The correctly-specified,\n")
-cat("   site-random inference is in 4.6c, where the shared-set waveform effect is not resolvable\n")
+cat("   site-random inference is in 4.7, where the shared-set waveform effect is not resolvable\n")
 cat("   (absence of evidence, not evidence of absence) given only 5 confounded sites.\n")
 cat(" * The definitive preference test remains measuring electric-color signatures of these\n")
 cat("   shared prey with BP vs TP EOD probes.\n")
@@ -1834,9 +1355,9 @@ cat("   shared prey with BP vs TP EOD probes.\n")
 
 ---
 
-## 4.6c Nested / mixed-model selectivity test (site as random effect) — **primary inference**
+## 4.7 Nested / mixed-model selectivity test (site as random effect) — **primary inference**
 
-**Why this section exists.** The PERMANOVA in 4.6b (n = 97 / 77 *individual fish*) and the
+**Why this section exists.** The PERMANOVA in 4.6 (n = 97 / 77 *individual fish*) and the
 Wilcoxon in 4.7b treat individual fish as independent replicates. **They are not.** Each fish's
 selectivity vector is anchored to a **site-level** availability vector `p`, and every site is
 *purely* one waveform (BP: Mengono, Bambomo; TP: Bale, Iboundji, Ipassa). So waveform is a
@@ -1863,10 +1384,10 @@ this analysis:
    every other between-site difference (habitat, geography, prey pool). The definitive test is
    measuring the electric-color signatures of these prey with BP vs TP EOD probes.
 
-This section — not 4.6b/4.7b — carries the inferential claims about waveform and selectivity.
+This section — not 4.6/4.7b — carries the inferential claims about waveform and selectivity.
 
 ```{r level4-selectivity-mixed}
-cat("=== LEVEL 4.6c: NESTED / MIXED-MODEL SELECTIVITY (site random effect) ===\n\n")
+cat("=== LEVEL 4.7: NESTED / MIXED-MODEL SELECTIVITY (site random effect) ===\n\n")
 
 suppressPackageStartupMessages({
   library(lme4); library(lmerTest); library(pbkrtest); library(emmeans)
@@ -2050,184 +1571,21 @@ if (exists("mixed_choos") && nrow(mixed_choos) > 0) {
     theme(legend.position = "right")
   print(p_mix)
 } else {
-  cat("Mixed-model choosiness data not available; run the 4.6c chunk first.\n")
+  cat("Mixed-model choosiness data not available; run the 4.7 chunk first.\n")
 }
 ```
 
 ---
 
-## 4.7 Mean Selectivity Comparison
-
-Calculate mean absolute selectivity (|E|) per fish to measure overall "choosiness", then compare BP vs. TP.
-
-```{r level4-mean-selectivity, fig.width=10, fig.height=6}
-cat("=== LEVEL 4.7: MEAN SELECTIVITY COMPARISON ===\n\n")
-
-if (exists("selectivity_ps1_df") && nrow(selectivity_ps1_df) > 0) {
-  # Calculate mean absolute selectivity per individual fish
-  mean_selectivity <- selectivity_ps1_df %>%
-    group_by(SampleID, Region, Waveform, Locality) %>%
-    summarise(
-      mean_abs_E = mean(abs(Ivlev_E), na.rm = TRUE),
-      n_families = n(),
-      .groups = "drop"
-    )
-
-  cat("Mean Absolute Selectivity by Individual:\n")
-  cat("(Higher |E| = more selective/choosy)\n\n")
-  print(head(mean_selectivity, 10))
-
-  cat("\n\nSummary by Waveform:\n")
-  print(mean_selectivity %>%
-    group_by(Waveform) %>%
-    summarise(
-      n_fish = n(),
-      mean_selectivity = mean(mean_abs_E),
-      sd_selectivity = sd(mean_abs_E),
-      .groups = "drop"
-    ))
-
-  # Test: Do BP and TP differ in overall selectivity?
-  if (n_distinct(mean_selectivity$Waveform) > 1) {
-    cat("\n\nWilcoxon Test: Mean |E| ~ Waveform\n")
-    wt_mean_sel <- wilcox.test(mean_abs_E ~ Waveform, data = mean_selectivity)
-    print(wt_mean_sel)
-
-    cat("\n\nInterpretation:\n")
-    if (wt_mean_sel$p.value < 0.05) {
-      cat("BP and TP differ significantly in overall selectivity (p < 0.05)\n")
-
-      bp_mean <- mean(mean_selectivity$mean_abs_E[mean_selectivity$Waveform == "BP"])
-      tp_mean <- mean(mean_selectivity$mean_abs_E[mean_selectivity$Waveform == "TP"])
-
-      if (bp_mean > tp_mean) {
-        cat("→ BP fish are MORE selective (choosier) than TP fish\n")
-      } else {
-        cat("→ TP fish are MORE selective (choosier) than BP fish\n")
-      }
-    } else {
-      cat("No significant difference in overall selectivity (p >= 0.05)\n")
-      cat("→ BP and TP are equally selective\n")
-    }
-
-    # Visualization
-    p_mean_sel <- ggplot(
-      mean_selectivity,
-      aes(x = Waveform, y = mean_abs_E, fill = Waveform)
-    ) +
-      geom_boxplot(alpha = 0.7) +
-      geom_jitter(width = 0.1, size = 3, alpha = 0.6) +
-      theme_minimal() +
-      scale_fill_brewer(palette = "Set1") +
-      labs(
-        title = "Mean Absolute Selectivity: BP vs. TP",
-        subtitle = "Higher values = more selective (choosier)",
-        x = "Waveform",
-        y = "Mean |Ivlev's E|"
-      ) +
-      theme(legend.position = "none")
-
-    print(p_mean_sel)
-  }
-} else {
-  cat("PS1: Selectivity data not available.\n")
-}
-
-# ===== PRIMERSET 2 MEAN SELECTIVITY =====
-
-if (exists("selectivity_ps2_df") && nrow(selectivity_ps2_df) > 0) {
-  cat("\n\n==============================================\n")
-  cat("PRIMERSET 2 - Mean Selectivity\n")
-  cat("==============================================\n\n")
-
-  # Calculate mean absolute selectivity per individual fish
-  mean_selectivity_ps2 <- selectivity_ps2_df %>%
-    group_by(SampleID, Region, Waveform, Locality) %>%
-    summarise(
-      mean_abs_E = mean(abs(Ivlev_E), na.rm = TRUE),
-      n_families = n(),
-      .groups = "drop"
-    )
-
-  cat("Mean Absolute Selectivity by Individual:\n")
-  cat("(Higher |E| = more selective/choosy)\n\n")
-  print(head(mean_selectivity_ps2, 10))
-
-  cat("\n\nSummary by Waveform:\n")
-  print(mean_selectivity_ps2 %>%
-    group_by(Waveform) %>%
-    summarise(
-      n_fish = n(),
-      mean_selectivity = mean(mean_abs_E),
-      sd_selectivity = sd(mean_abs_E),
-      .groups = "drop"
-    ))
-
-  # Test: Do BP and TP differ in overall selectivity?
-  if (n_distinct(mean_selectivity_ps2$Waveform) > 1) {
-    cat("\n\nWilcoxon Test: Mean |E| ~ Waveform\n")
-    wt_mean_sel_ps2 <- wilcox.test(mean_abs_E ~ Waveform,
-      data = mean_selectivity_ps2
-    )
-    print(wt_mean_sel_ps2)
-
-    cat("\n\nInterpretation:\n")
-    if (wt_mean_sel_ps2$p.value < 0.05) {
-      cat("BP and TP differ significantly in overall selectivity (p < 0.05)\n")
-
-      bp_mean <- mean(mean_selectivity_ps2$mean_abs_E[
-        mean_selectivity_ps2$Waveform == "BP"
-      ])
-      tp_mean <- mean(mean_selectivity_ps2$mean_abs_E[
-        mean_selectivity_ps2$Waveform == "TP"
-      ])
-
-      if (bp_mean > tp_mean) {
-        cat("→ BP fish are MORE selective (choosier) than TP fish\n")
-      } else {
-        cat("→ TP fish are MORE selective (choosier) than BP fish\n")
-      }
-    } else {
-      cat("No significant difference in overall selectivity (p >= 0.05)\n")
-      cat("→ BP and TP are equally selective\n")
-    }
-
-    # Visualization
-    p_mean_sel_ps2 <- ggplot(
-      mean_selectivity_ps2,
-      aes(
-        x = Waveform, y = mean_abs_E,
-        fill = Waveform
-      )
-    ) +
-      geom_boxplot(alpha = 0.7) +
-      geom_jitter(width = 0.1, size = 3, alpha = 0.6) +
-      theme_minimal() +
-      scale_fill_brewer(palette = "Set1") +
-      labs(
-        title = "PS2: Mean Absolute Selectivity: BP vs. TP",
-        subtitle = "Higher values = more selective (choosier)",
-        x = "Waveform",
-        y = "Mean |Ivlev's E|"
-      ) +
-      theme(legend.position = "none")
-
-    print(p_mean_sel_ps2)
-  }
-} else {
-  cat("PS2: Selectivity data not available.\n")
-}
-```
-
 ### 4.7b Corrected choosiness distribution (mean |E| over the shared set) — descriptive only
 
-> **This supersedes 4.7's *construction*, but its Wilcoxon is still pseudoreplicated — for the
-> inferential choosiness test see §4.6c.** The original mean |E| ≈ 0.95 is inflated because
-> selectivity was scored only over gut-*present* families (where *r* > 0 forces |E| high). Over
+> **This is the corrected shared-set choosiness distribution; its Wilcoxon is still
+> pseudoreplicated — for the inferential choosiness test see §4.7.** Scoring selectivity only
+> over gut-*present* families (where *r* > 0 forces |E| high) inflates mean |E| toward ≈ 0.95. Over
 > the shared set, families that are available but uneaten correctly enter as *E* = −1, so mean
 > |E| becomes a meaningful "choosiness" measure. NA cells (*p* = 0 & *r* = 0) are excluded per
 > fish (`na.rm = TRUE`). This block shows the corrected |E| distribution; the BP-vs-TP test that
-> accounts for site (random effect) is in §4.6c and does **not** find a significant difference.
+> accounts for site (random effect) is in §4.7 and does **not** find a significant difference.
 
 ```{r level4-choosiness-corrected, fig.width=8, fig.height=5}
 cat("=== 4.7b: CORRECTED MEAN |E| (shared set) ===\n\n")
@@ -2273,19 +1631,19 @@ if (!is.null(ch) && nrow(ch) > 0) {
   cat("\nCAVEAT: this Wilcoxon treats individual fish as independent, which is PSEUDOREPLICATION\n",
       "(choosiness is largely a site-level property; fish within a site are not independent).\n",
       "The apparent 'TP choosier' difference (p < 0.05) does NOT survive a site random effect\n",
-      "-- see 4.6c, where mean|E| ~ Waveform + (1|Site) gives KR p well above 0.05 in both\n",
-      "primer sets. Report the 4.6c result, not this one. This chunk is retained only to show\n",
+      "-- see 4.7, where mean|E| ~ Waveform + (1|Site) gives KR p well above 0.05 in both\n",
+      "primer sets. Report the 4.7 result, not this one. This chunk is retained only to show\n",
       "the corrected shared-set |E| distribution; its p-values are not valid inference.\n", sep = "")
 } else {
-  cat("Corrected selectivity objects (sel1/sel2) not available; run 4.6b first.\n")
+  cat("Corrected selectivity objects (sel1/sel2) not available; run 4.6 first.\n")
 }
 ```
 
 ---
 
-## 4.9 Microhabitat-matched per-fish electivity and the cross-site waveform-signature test (added revision)
+## 4.9 Microhabitat-matched per-fish electivity and the cross-site waveform-signature test
 
-**What this section asks — and what it deliberately does NOT ask.** Sections 4.6b/4.6c borrowed a
+**What this section asks — and what it deliberately does NOT ask.** Sections 4.6/4.7 borrowed a
 *pooled-by-waveform* availability baseline (the shared 11-family set) to ask whether BP and TP
 differ in preference *given a common menu*. This section asks a different, more targeted question.
 BP and TP never co-occur, so the two waveforms never share a menu — that is a fixed feature of the
@@ -2309,7 +1667,7 @@ fish came from 2019-021, so only 2019-021 is used as the baseline and 2019-018 i
 — no fish came from that microhabitat, and the two Ipassa hauls are ~0.67 Bray–Curtis apart (see
 §4.5c), so pooling them would hand Ipassa fish a baseline they never saw. Bale (a 5th, TP site with no
 BP partner creek) is **excluded** from this analysis, leaving the clean 2×2 with n = 2 sites per
-waveform. This is *not* the pooled-by-waveform baseline of 4.6b; here availability is matched to each
+waveform. This is *not* the pooled-by-waveform baseline of 4.6; here availability is matched to each
 fish's own site, so electivity conditions out the local prey field per fish.
 
 **Resolution — dominant, noise-robustly-resolved taxa only.** A single D-net haul estimates
@@ -2351,15 +1709,12 @@ el_design <- data.frame(
   BaselineCode = c("2019-002","2019-001", "2019-014","2019-021"),
   stringsAsFactors = FALSE)
 
-# site-name normaliser (Apassa == Ipassa; strip " Creek"); local to this section
-el_norm_site <- function(x) {
-  x <- trimws(as.character(x)); x <- gsub("\\s*Creek$", "", x, ignore.case = TRUE)
-  x <- gsub("^Apassa$", "Ipassa", x, ignore.case = TRUE); tools::toTitleCase(tolower(x))
-}
+# site-name normalisation (Apassa == Ipassa; strip " Creek") uses the canonical
+# normalize_locality() helper (gut_analysis_2026_helpers.R).
 
 ## ---- load the NORMALIZED D-net table; drop shared-locality & excluded rows ---
 el_dn <- read.csv(file.path(root, "dnet_normalized.csv"), stringsAsFactors = FALSE)
-el_dn$SiteKey <- el_norm_site(el_dn$Site)
+el_dn$SiteKey <- normalize_locality(el_dn$Site)
 el_dn <- el_dn[!el_dn$SharedLocality & !el_dn$Excluded, ]
 
 ## ---- Ipassa: keep 2019-021 ONLY (print what is dropped) ----------------------
@@ -2474,7 +1829,7 @@ el_normtaxon_matrix <- function(ps) {
 ##   Chesson-Manly alpha over p>0 taxa: (r/p) / sum(r/p);  NA where p==0.
 el_compute <- function(ps, label) {
   md <- data.frame(sample_data(ps), stringsAsFactors = FALSE); md$SampleID <- rownames(md)
-  md$SiteKey <- el_norm_site(md$Locality_Name)
+  md$SiteKey <- normalize_locality(md$Locality_Name)
   md <- md[md$SiteKey %in% el_design$SiteKey & md$Waveform_Type %in% c("BP", "TP"), ]
   md$Waveform <- md$Waveform_Type
   md$Region <- el_design$Region[match(md$SiteKey, el_design$SiteKey)]
@@ -2669,7 +2024,7 @@ cat("=== 4.9 SUPPORT: fish-level electivity PERMANOVA (Gower, NA-aware) ===\n\n"
 ## Supporting only -- the PRIMARY result is the site-group signature correlation above.
 ## adonis2 at the fish level is PSEUDOREPLICATED (waveform is a site-level property;
 ## fish within a site are not independent), so these p-values are anti-conservative;
-## see 4.6c for the correctly specified site-random inference. We report it because
+## see 4.7 for the correctly specified site-random inference. We report it because
 ## the E-vs-alpha contrast is diagnostic: a large WF R2 in E that collapses in alpha
 ## is density-driven, not preference.
 el_adonis <- function(s, w) {
@@ -2691,7 +2046,7 @@ el_adonis_tab <- do.call(rbind, list(
   el_adonis(el_s1, "E"), el_adonis(el_s1, "alpha"),
   el_adonis(el_s2, "E"), el_adonis(el_s2, "alpha")))
 print(kable(el_adonis_tab, row.names = FALSE, booktabs = TRUE,
-  caption = "Fish-level marginal PERMANOVA on matched-microhabitat electivity (Gower). SUPPORTING / pseudoreplicated -- NOT inference (see 4.6c). Diagnostic: WF R2 that is large in Ivlev E but collapses in density-invariant Chesson alpha indicates a density/structural-zero effect, not a preference signature.") %>%
+  caption = "Fish-level marginal PERMANOVA on matched-microhabitat electivity (Gower). SUPPORTING / pseudoreplicated -- NOT inference (see 4.7). Diagnostic: WF R2 that is large in Ivlev E but collapses in density-invariant Chesson alpha indicates a density/structural-zero effect, not a preference signature.") %>%
   kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE, font_size = 9))
 ```
 
@@ -2718,7 +2073,7 @@ between-waveform agreement in *both* primer sets *and* in the density-invariant 
   consistent for **both** waveforms and so do not distinguish them.
 - The fish-level Gower PERMANOVA shows a large waveform R² in *E* (≈ 0.24) that **collapses** in α
   (≈ 0.045–0.085), while Region stays large in both — the same pseudoreplication/density pattern
-  §4.6c already diagnosed; it is not evidence of a preference signature.
+  §4.7 already diagnosed; it is not evidence of a preference signature.
 
 This is a **legitimate, expected null**, consistent with the near-zero raw-composition cross-region
 enrichment correlation reported elsewhere. **Two hard caveats remain and bound any claim:** (i) with
@@ -2741,24 +2096,23 @@ This document contains:
 - **Section 4.3e**: Mechanistic drill-down partitioning region differences into turnover vs. abundance
 - **Section 4.3f**: ASV-level visualization of waveform differences
 - **Section 4.3g**: ASV-level visualization of region differences
-- **Section 4.5**: Fair baseline — family-level composition PERMANOVA (added revision)
-- **Section 4.6**: Prey selectivity analysis (ORIGINAL — superseded; retained for comparison)
-- **Section 4.6b**: Corrected availability-invariant selectivity *construction* on the pooled-by-waveform **shared 11-family set** (added revision) — effect sizes; **not** inference
-- **Section 4.6c**: **Nested / mixed-model test (site as random effect)** — the correctly-specified inference (added revision) — **use for inference**
-- **Section 4.7**: Mean selectivity comparison (ORIGINAL — superseded)
-- **Section 4.7b**: Corrected choosiness distribution over the shared family set (added revision) — descriptive; inference is in 4.6c
-- **Section 4.9**: Microhabitat-matched per-fish electivity and the cross-site waveform-signature test (added revision) — asks whether each waveform's electivity pattern reproduces across its two geographically separate sites (the "does a preference travel with the fish" question), with availability matched to each fish's own site (Ipassa = 2019-021 only); finds **no reproducible waveform signature** (within-waveform agreement not > between, and absent in density-invariant Chesson α), a legitimate null bounded by n = 2 sites/waveform and the site/microhabitat confound
+- **Section 4.5**: Fair baseline — family-level composition PERMANOVA
+- **Section 4.6**: Corrected availability-invariant selectivity *construction* on the pooled-by-waveform **shared 11-family set** — effect sizes; **not** inference
+- **Section 4.7**: **Nested / mixed-model test (site as random effect)** — the correctly-specified inference
+- **Section 4.7b**: Corrected choosiness distribution over the shared family set — descriptive; inference is in §4.7
+- **Section 4.9**: Microhabitat-matched per-fish electivity and the cross-site waveform-signature test — asks whether each waveform's electivity pattern reproduces across its two geographically separate sites (the "does a preference travel with the fish" question), with availability matched to each fish's own site (Ipassa = 2019-021 only); finds **no reproducible waveform signature** (within-waveform agreement not > between, and absent in density-invariant Chesson α), a legitimate null bounded by n = 2 sites/waveform and the site/microhabitat confound
+- **Section 4.8**: Comprehensive publication figure synthesising the above (built from the corrected shared-set objects)
 
-**Bottom line (revision).** Two distinct problems were corrected. **(1) Construction:** the
+**Bottom line.** Two distinct problems were corrected. **(1) Construction:** the
 original "fourfold amplification" (waveform R² ≈ 0.05–0.06 in composition vs ≈ 0.26–0.34 in
 selectivity space) was an artifact of `values_fill = 0` in Ivlev-E space plus cross-site
 structural zeros aligned with waveform; on the identifiable footing (the 11 families available
 in both the BP-pooled and TP-pooled environments, NA-aware), the effect size does not amplify
 over the shared-set composition baseline, and Region dominates every space. **(2) Inference:**
-the manuscript's significant result, §4.6b's PERMANOVA, and §4.7b's Wilcoxon all treat
+the manuscript's significant result, §4.6's PERMANOVA, and §4.7b's Wilcoxon all treat
 individual fish as independent — **pseudoreplication**, because selectivity is anchored to a
 *site-level* availability vector and every site is purely one waveform. The correctly-specified
-test (§4.6c: `~ Waveform + (1|Site)`, Kenward–Roger; per-family FDR; exact site-restricted
+test (§4.7: `~ Waveform + (1|Site)`, Kenward–Roger; per-family FDR; exact site-restricted
 permutation) finds **no resolvable shared-set waveform effect** — the 4.7b "TP choosier"
 difference evaporates (KR p ≫ 0.05), no family survives FDR, and the multivariate omnibus is
 hard-capped at p ≈ 0.10 by having only 5 sites (2 BP, 3 TP). **This is absence of evidence, not
@@ -2767,27 +2121,21 @@ between-site contrast; a large fraction of selectivity variance is between-site 
 preference divergence remains plausible but cannot be resolved here. The definitive test is
 measuring the electric-color signatures of these shared prey with BP vs TP EOD probes.
 
-> **Note on §4.8.** The publication figure below is still built from the *superseded* §4.6/§4.7
-> objects (`pcoa_sel_*`, `mean_selectivity*`) and depicts the original (pseudoreplicated)
-> framing — including a "different preferences / equally selective" caption that §4.6c does not
-> support. Treat §4.6c as the inferential result; §4.8 is retained unchanged for continuity and
-> must be regenerated from the shared-set objects, with the §4.6c inference, before publication.
-
 All analyses use the phyloseq objects (`ps1_pk`, `ps2_pk`) and helper functions defined in `core_setup.R` and `gut_analysis_2026_helpers.R`.
 
 ---
 
 # 4.8 Comprehensive Publication Figure
 
-**Objective**: Synthesize waveform-based dietary niche partitioning findings into a 4-panel publication figure.
+**Objective**: Synthesize the waveform-based dietary findings into a 4-panel publication figure, built from the corrected shared-set selectivity objects (§4.6/§4.7/§4.7b).
 
-**The Story**: BP and TP fish eat different prey species (turnover, not abundance) → this reflects genuine preference differences → but they're equally selective overall.
+**The Story**: BP and TP fish eat different prey species (turnover, not abundance in shared prey). A *shared-set selectivity* difference between waveforms is **not resolvable** given the site-confounded 5-site design (§4.7): the choosiness contrast does not survive a site random effect, and Region/site dominates the selectivity ordination.
 
 **Panels**:
 - **A**: ASV read composition (shared vs BP-only vs TP-only)
 - **B**: Key ASVs driving differences (top 10 per primerset, faceted)
-- **C**: Selectivity profiles (preference patterns via PCoA)
-- **D**: Overall selectivity levels (equal choosiness via mean |E|)
+- **C**: Corrected shared-set selectivity ordination (Ivlev's E, Gower; PS1)
+- **D**: Corrected choosiness (mean |E|), annotated with the site-random (§4.7) test
 
 ---
 
@@ -2864,28 +2212,56 @@ top_asvs_combined$PrimerSet <- factor(top_asvs_combined$PrimerSet,
 cat("  Top 10 ASVs identified for each primerset\n")
 
 # ============================================================================
-# PANEL C: PCoA variance explained (already exists in pcoa_sel_ps1$eig)
+# PANEL C: PCoA of the corrected shared-set selectivity (Ivlev's E, NA-aware
+# Gower), PS1. Rebuilt from the 4.6 corrected objects (E1) -- replaces the
+# superseded, zero-filled pcoa_sel_* from the old 4.6.
 # ============================================================================
 
-cat("Panel C: Calculating variance explained...\n")
+cat("Panel C: Ordinating corrected shared-set selectivity (PS1)...\n")
 
-eig <- pcoa_sel_ps1$eig
-var_exp_ps1 <- eig / sum(eig) * 100
+# The NA-aware Gower distance can leave NA cells for fish pairs that share zero
+# non-missing families; drop the offending fish so classical MDS is defined.
+robust_pcoa_input <- function(d) {
+  M <- as.matrix(d)
+  repeat {
+    na_ct <- colSums(is.na(M))
+    if (all(na_ct == 0)) break
+    M <- M[-which.max(na_ct), -which.max(na_ct), drop = FALSE]
+  }
+  as.dist(M)
+}
 
-cat(sprintf("  PCoA1: %.1f%%, PCoA2: %.1f%%\n", var_exp_ps1[1], var_exp_ps1[2]))
+d_sel_ps1  <- robust_pcoa_input(E1$d)
+pcoa_sel   <- cmdscale(d_sel_ps1, eig = TRUE, k = 2)
+eig        <- pcoa_sel$eig
+var_exp_ps1 <- eig / sum(eig[eig > 0]) * 100        # Gower eigenvalues can be negative
+md_sel_ps1 <- E1$md[match(rownames(pcoa_sel$points), E1$md$SampleID), ]
+
+pcoa_sel_df_ps1 <- data.frame(
+  PCoA1    = pcoa_sel$points[, 1],
+  PCoA2    = pcoa_sel$points[, 2],
+  Waveform = md_sel_ps1$Waveform_Type,
+  Region   = md_sel_ps1$Region
+)
+
+cat(sprintf("  PCoA1: %.1f%%, PCoA2: %.1f%% (n = %d fish)\n",
+            var_exp_ps1[1], var_exp_ps1[2], nrow(pcoa_sel_df_ps1)))
 
 # ============================================================================
-# PANEL D: Combine mean selectivity from both primersets
+# PANEL D: Corrected shared-set choosiness (mean |E| per fish) from 4.7b `ch`,
+# annotated with the site-random (4.7) inference. Replaces mean_selectivity*.
 # ============================================================================
 
-cat("Panel D: Combining mean selectivity data...\n")
+cat("Panel D: Assembling corrected choosiness (mean |E|)...\n")
 
-mean_selectivity$PrimerSet <- "PS1"
-mean_selectivity_ps2$PrimerSet <- "PS2"
-mean_sel_combined <- rbind(mean_selectivity, mean_selectivity_ps2)
+mean_sel_combined <- ch      # SampleID, Waveform, Region, mean_abs_E, PrimerSet (from 4.7b)
 mean_sel_combined$Group <- paste(mean_sel_combined$Waveform, mean_sel_combined$PrimerSet)
 mean_sel_combined$Group <- factor(mean_sel_combined$Group,
                                    levels = c("BP PS1", "TP PS1", "BP PS2", "TP PS2"))
+
+# Site-random (4.7) Kenward-Roger p-values for the choosiness contrast
+kr_ps1 <- tryCatch(unname(ch1$kr["p"]), error = function(e) NA_real_)
+kr_ps2 <- tryCatch(unname(ch2$kr["p"]), error = function(e) NA_real_)
 
 # ============================================================================
 # CREATE PANELS
@@ -2939,15 +2315,15 @@ panel_b <- ggplot(top_asvs_combined, aes(x = Contribution_Pct, y = Display_Label
     panel.grid.major.y = element_blank()
   )
 
-# Panel C: PCoA scatter
+# Panel C: PCoA scatter (corrected shared-set Ivlev's E, NA-aware Gower)
 panel_c <- ggplot(pcoa_sel_df_ps1, aes(x = PCoA1, y = PCoA2,
                                         color = Waveform, shape = Region)) +
   geom_point(size = 3.5, alpha = 0.8) +
   stat_ellipse(aes(group = Waveform), level = 0.95, linetype = 2) +
   scale_color_manual(values = wf_colors, name = "Waveform") +
   scale_shape_manual(values = c("North" = 16, "South" = 17), name = "Region") +
-  labs(title = "C. Prey Selectivity Profiles (Ivlev's E)",
-       subtitle = "PS1 only; PS2 shows concordant pattern",
+  labs(title = "C. Prey Selectivity Profiles (corrected Ivlev's E)",
+       subtitle = "PS1; shared-set Ivlev's E, NA-aware Gower. Separation tracks Region/site.",
        x = sprintf("PCoA1 (%.1f%%)", var_exp_ps1[1]),
        y = sprintf("PCoA2 (%.1f%%)", var_exp_ps1[2])) +
   theme_minimal(base_size = 12) +
@@ -2959,27 +2335,31 @@ panel_c <- ggplot(pcoa_sel_df_ps1, aes(x = PCoA1, y = PCoA2,
     legend.title = element_text(face = "bold")
   )
 
-# Panel D: Boxplots with annotations
-# Determine appropriate y-axis range
+# Panel D: Boxplots of corrected choosiness, annotated with the site-random test
+# Data-driven y-axis (corrected shared-set |E| spans a different range than the
+# old gut-present-only |E| ~= 0.95).
+y_min <- min(mean_sel_combined$mean_abs_E, na.rm = TRUE)
 y_max <- max(mean_sel_combined$mean_abs_E, na.rm = TRUE)
-y_range <- y_max - 0.75
+y_pad <- 0.04 * (y_max - y_min)
+lab_ps1 <- if (is.na(kr_ps1)) "site-random n.s." else sprintf("KR p = %.2f", kr_ps1)
+lab_ps2 <- if (is.na(kr_ps2)) "site-random n.s." else sprintf("KR p = %.2f", kr_ps2)
 
 panel_d <- ggplot(mean_sel_combined, aes(x = Group, y = mean_abs_E, fill = Waveform)) +
   geom_boxplot(alpha = 0.6, outlier.shape = NA) +
   geom_jitter(width = 0.15, alpha = 0.5, size = 2) +
   scale_fill_manual(values = wf_colors, name = "Waveform") +
-  scale_y_continuous(limits = c(0.75, y_max + 0.02), expand = c(0, 0)) +
-  labs(title = "D. Mean Absolute Selectivity by Waveform",
+  scale_y_continuous(limits = c(y_min - y_pad, y_max + 3 * y_pad), expand = c(0, 0)) +
+  labs(title = "D. Corrected Choosiness by Waveform (mean |E|)",
        x = NULL, y = "Mean |Ivlev's E|") +
-  # Add n.s. brackets (positioned relative to top of range)
-  annotate("segment", x = 0.7, xend = 2.3, y = y_max - 0.01, yend = y_max - 0.01, linewidth = 0.5) +
-  annotate("text", x = 1.5, y = y_max + 0.005, label = "n.s.", size = 3.5) +
-  annotate("segment", x = 2.7, xend = 4.3, y = y_max - 0.01, yend = y_max - 0.01, linewidth = 0.5) +
-  annotate("text", x = 3.5, y = y_max + 0.005, label = "n.s.", size = 3.5) +
-  # Add italic annotation (positioned near bottom)
-  annotate("text", x = 2.5, y = 0.76,
-           label = "Equally selective, different preferences",
-           fontface = "italic", size = 3.5, color = "gray30") +
+  # Site-random (4.7) Kenward-Roger p per primer set: the BP/TP choosiness
+  # contrast does not survive once site is a random effect.
+  annotate("segment", x = 0.7, xend = 2.3, y = y_max, yend = y_max, linewidth = 0.5) +
+  annotate("text", x = 1.5, y = y_max + 1.5 * y_pad, label = lab_ps1, size = 3.2) +
+  annotate("segment", x = 2.7, xend = 4.3, y = y_max, yend = y_max, linewidth = 0.5) +
+  annotate("text", x = 3.5, y = y_max + 1.5 * y_pad, label = lab_ps2, size = 3.2) +
+  annotate("text", x = 2.5, y = y_min - 0.5 * y_pad,
+           label = "Choosiness not resolvable once site is modelled (see 4.7)",
+           fontface = "italic", size = 3.2, color = "gray30") +
   theme_minimal(base_size = 12) +
   theme(
     plot.title = element_text(size = 13, face = "bold"),

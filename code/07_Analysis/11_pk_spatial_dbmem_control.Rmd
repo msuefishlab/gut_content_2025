@@ -40,14 +40,15 @@ source(file.path(root, "code/07_Analysis/core_setup.R"))
 
 # Overview
 
-**Question.** Section 2 of `04_pk_full_permanova_model_revised.Rmd` reports a *marginal*
+**Question.** The comprehensive model in `08_pk_dietary_variation_complete.Rmd` reports a *marginal*
 Waveform effect on *Paramormyrops kingsleyae* gut composition after adjusting for a categorical
 North/South Region. But **waveform is perfectly nested within creek** — within each region one
 creek is monomorphic BP and the other monomorphic TP. A reviewer can therefore argue the signal is
-spatial autocorrelation (distance-decay) rather than a biological contrast. Section 3B answers this
-*categorically* (cross-region enrichment consistency is null in both primer sets). This document adds
-the complementary *continuous* geographic control: we condition the diet ordination on a smooth
-spatial basis built from the actual site coordinates and ask whether the waveform term survives.
+spatial autocorrelation (distance-decay) rather than a biological contrast. The within-region test in
+`09_pk_full_permanova_model.Rmd` answers this *categorically* (cross-region enrichment consistency is
+null in both primer sets). This document adds the complementary *continuous* geographic control: we
+condition the diet ordination on a smooth spatial basis built from the actual site coordinates and
+ask whether the waveform term survives.
 
 **Why the test can dissociate geography from waveform.** The waveform contrast is carried entirely
 by the **shortest** inter-creek distances — Bambomo-Ipassa (BP vs TP) is ~5.5 km and
@@ -131,7 +132,9 @@ For each primer set and each site set (four-creek 2×2, and the same plus Balé)
 
 1. Subset `ps*_pk` to P. kingsleyae with non-missing `Waveform_Type` at the target creeks; recompute
    Bray-Curtis **on that subset** (`vegdist(method = "bray")`), never sliced from a global matrix.
-2. Build a **site-level PCNM** spatial basis (`vegan::pcnm` on the site haversine matrix) and expand
+2. Build a **site-level PCNM** spatial basis (`vegan::pcnm` on the site haversine matrix — PCNM,
+   principal coordinates of neighbour matrices, is the classical form of the distance-based Moran's
+   eigenvector maps / dbMEM referenced in this file's name) and expand
    the broad-scale (positive-eigenvalue) eigenvectors back to fish by creek membership. Computing PCNM
    on the few unique site coordinates — rather than a degenerate fish-level matrix where all fish in a
    creek are coincident — keeps the eigenvalues interpretable and the basis genuinely *smooth*.
@@ -144,11 +147,11 @@ For each primer set and each site set (four-creek 2×2, and the same plus Balé)
 4. **Conditioned test, two concordant routes.**
    - Primary: `dbrda(d ~ Waveform_Type + Condition(PCNM_broad))`, `anova(by = "margin",
      permutations = 9999)` → waveform semi-partial R² and permutation p.
-   - Cross-check (repo idiom, comparable to §2): `adonis2(d ~ PCNM_broad + Waveform_Type,
+   - Cross-check (repo idiom, comparable to the marginal test in file 08): `adonis2(d ~ PCNM_broad + Waveform_Type,
      by = "margin", permutations = 9999)` → marginal waveform R² and p.
 5. **Dispersion control.** `permutest(betadisper(d, Waveform_Type))` confirms a surviving location
    effect is not a dispersion artefact.
-6. **Sanity vs §2.** The *pre-conditioning* `adonis2(d ~ Waveform_Type)` R² is reported so the reader
+6. **Sanity vs the unconditioned effect.** The *pre-conditioning* `adonis2(d ~ Waveform_Type)` R² is reported so the reader
    can see the spatial basis is wired to the same data before any `Condition()` is applied.
 
 ```{r spatial-control-fn}
@@ -219,7 +222,7 @@ run_spatial_control <- function(ps, sites, coords, ps_label, set_label,
     stopifnot(!is.null(m0$CCA), m0$CCA$rank >= 1)
   }
 
-  # --- pre-conditioning waveform effect (sanity vs Section 2) ---
+  # --- pre-conditioning waveform effect (sanity vs the file-08 marginal test) ---
   set.seed(seed)
   a_pre <- adonis2(d ~ Waveform_Type, data = meta, permutations = nperm, by = "terms")
 
@@ -294,7 +297,7 @@ knitr::kable(
   disp[, c("PrimerSet","SiteSet","n_fish","n_sites","PCNM_axes","cond_note","eig_used",
            "R2_pre","p_pre","R2_dbrda","F_dbrda","p_dbrda","R2_adonis","p_adonis","betadisp_p")],
   caption = paste("Waveform on P. kingsleyae diet, before vs after conditioning on the smooth PCNM",
-                  "spatial basis. R2_pre/p_pre = unconditioned (sanity vs Section 2).",
+                  "spatial basis. R2_pre/p_pre = unconditioned (sanity vs the file-08 marginal test).",
                   "R2_dbrda/p_dbrda = conditioned dbRDA (waveform semi-partial).",
                   "R2_adonis/p_adonis = marginal PERMANOVA conditioning on the same axes.",
                   "betadisp_p = dispersion control. All permutation tests use 9999 permutations."),
@@ -340,8 +343,8 @@ fmt(b1), fmt(b2)))
 
 **Reading the table.**
 
-- **Sanity vs §2** — `R2_pre`/`p_pre` are the *unconditioned* waveform effect and should track the
-  §2 marginal figure, confirming the same data are wired in.
+- **Sanity vs the unconditioned effect** — `R2_pre`/`p_pre` are the *unconditioned* waveform effect and should track the
+  file-08 marginal figure, confirming the same data are wired in.
 - **The decisive number** is the **four-creek (no Balé)** conditioned `p_dbrda`, concordant across the
   dbRDA and marginal-PERMANOVA routes and across PS1/PS2. Because the four-creek geometry's coarse
   structure is the ~400 km North-South gap, conditioning on the broad PCNM axis removes exactly that
@@ -360,7 +363,7 @@ fmt(b1), fmt(b2)))
   waveform term means the effect is not reducible to spatial autocorrelation / distance-decay across
   the sampled creeks. The dissociation argument — the contrast lives at the 5-7 km within-pair scale,
   which a smooth basis structurally cannot represent — is what makes this more than a restatement of
-  §2's categorical Region adjustment.
+  file 08's categorical Region adjustment.
 
 - **It does NOT license a prey-preference / causal reading.** The cross-region enrichment analysis is
   **null in both primer sets** (§3B): the same prey families do not distinguish BP from TP in the same

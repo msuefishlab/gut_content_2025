@@ -86,14 +86,9 @@ prepare_comprehensive_data <- function(ps) {
 
   cat("Starting samples:", nrow(meta), "\n")
 
-  # Add Region variable (North vs South)
-  # North: Mengono Creek, Iboundji Creek
-  # South: Bambomo Creek, Ipassa Creek
-  meta$Region <- ifelse(
-    meta$Locality_Name %in% c("Mengono Creek", "Iboundji Creek"),
-    "North", "South"
-  )
-  meta$Region <- factor(meta$Region, levels = c("North", "South"))
+  # Add Region variable (North vs South) via the canonical assign_region() helper
+  # (North = Mengono/Iboundji; South = Bambomo/Ipassa).
+  meta$Region <- assign_region(meta$Locality_Name)
 
   # Transform Parasitism to Yes/No
   meta$Parasite_status <- ifelse(meta$Parasite == 1, "Yes", "No")
@@ -250,20 +245,7 @@ cat("Family-level aggregation (P. kingsleyae):\n")
 cat("  PS1:", ntaxa(ps1_pk_family), "families\n")
 cat("  PS2:", ntaxa(ps2_pk_family), "families\n")
 
-# Add Region variable for faceting
-add_region_variable <- function(ps) {
-  meta <- data.frame(sample_data(ps))
-
-  # Define regions based on locality
-  meta$Region <- ifelse(meta$Locality_Name %in% c("Bambomo Creek", "Ipassa Creek"),
-    "South", "North"
-  )
-
-  # Update sample data
-  sample_data(ps) <- meta
-  return(ps)
-}
-
+# Add Region variable for faceting (canonical add_region_variable helper)
 ps1_pk_family <- add_region_variable(ps1_pk_family)
 ps2_pk_family <- add_region_variable(ps2_pk_family)
 ```
