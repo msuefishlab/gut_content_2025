@@ -1,51 +1,24 @@
 # ===== DATA LOADING =====
 
-#' Load primer set data into phyloseq object
+#' Load primer set data into a phyloseq object
+#'
+#' MIGRATION (2026-07): repointed from the pre-rarefied upstream `.rarefied.qza`
+#' to the non-rarefied `..._NO_HOST.qza`, with rarefaction now done IN R at a
+#' fixed seed (analysis_plan_v2 Stage 0/1). The shared object is rarefied but NOT
+#' taxon-filtered; the Track A prevalence floor is applied per-analysis. Metadata
+#' is the reconciled canonical table (run _reconcile_metadata.R first), carrying
+#' compatibility aliases (Locality_Name/Sample_Name/Region/Parasite_status) so
+#' legacy 07-12 code keeps working. Object builders live in _models.R.
 #'
 #' @param primerset_num Integer (1 or 2) indicating which primer set
-#' @param use_no_host Logical, use NO_HOST filtered data (default TRUE)
-#' @return phyloseq object
+#' @param use_no_host Retained for call-site compatibility; NO_HOST is always used
+#' @return rarefied phyloseq object (flat depth = ANALYSIS_DEPTH)
 load_primerset_data <- function(primerset_num, use_no_host = TRUE) {
   ps_name <- paste0("primerset", primerset_num)
-
-  # Construct file paths
-  metadata_file <- file.path(
-    root, "input_data", "metadata",
-    "fish_id_metadata.tsv"
-  )
-
-  if (use_no_host) {
-    table_file <- file.path(
-      root, "output_data", "06_Generate_Output",
-      paste0(ps_name, "_all_p985_table_filtd_NO_HOST.rarefied.qza")
-    )
-  } else {
-    table_file <- file.path(
-      root, "output_data", "06_Generate_Output",
-      paste0(ps_name, "_all_p985_table_filtd.rarefied.qza")
-    )
-  }
-
-  taxa_file <- file.path(
-    root, "output_data", "06_Generate_Output",
-    paste0(ps_name, "_all_p985_taxa_filtd_ALL.qza")
-  )
-
-  # Load data
-  metadata <- read_q2metadata(metadata_file)
-  feature_table <- read_qza(table_file)$data
-  taxonomy <- read_qza(taxa_file)$data %>% parse_taxonomy()
-
-  # Create phyloseq object
-  OTU <- otu_table(as.matrix(feature_table), taxa_are_rows = TRUE)
-  TAX <- tax_table(as.matrix(taxonomy))
-  META <- sample_data(metadata)
-  sample_names(META) <- META$SampleID
-
-  ps <- phyloseq(OTU, TAX, META)
-
-  cat("Loaded", ps_name, ":", nsamples(ps), "samples,", ntaxa(ps), "taxa\n")
-
+  raw <- build_ps_raw(primerset_num)            # non-rarefied NO_HOST + canonical meta
+  ps  <- rarefy_to(raw, ANALYSIS_DEPTH)         # in-R rarefy, fixed seed
+  cat("Loaded", ps_name, ":", nsamples(ps), "samples,", ntaxa(ps),
+      "taxa (rarefied in-R to", ANALYSIS_DEPTH, ")\n")
   return(ps)
 }
 
@@ -95,34 +68,26 @@ analyze_alpha_diversity <- function(ps, group_var) {
 
 # ===== TAXONOMIC HARMONIZATION =====
 
-#' Clean and standardize family-level taxonomy
+#' Clean and standardize family-level taxonomy (VECTORIZED; P9-cleared migration)
 #'
-#' @param family_string Character, raw family name
-#' @return Character, cleaned family name
+#' MIGRATION (2026-07): replaced the OLD scalar version with the vectorized NEW
+#' policy. The P9 family-set diff (2026-07-13) confirmed OLD and NEW yield the
+#' SAME family set (PS1 270, PS2 193; zero casualties), so the stricter drop of
+#' uncultured/metagenome/unclassified changes no membership. Defined identically
+#' in _models.R; kept here too so the function is consistent regardless of which
+#' file is sourced (prevents the scalar copy from clobbering the vectorized one).
+#'
+#' @param family_string Character vector of raw family names
+#' @return Character vector of cleaned family names (NA if unassigned/blank)
 clean_family_name <- function(family_string) {
-  if (is.na(family_string) || family_string == "" ||
-    grepl("Unknown|unknown|Unassigned|unassigned", family_string)) {
-    return(NA_character_)
-  }
-
-  # Remove QIIME2 prefix pattern (e.g., "f__", "g__", etc.)
-  family_clean <- sub("^[a-z]__", "", family_string)
-
-  # If that didn't work, try more explicit pattern
-  family_clean <- sub("^f__", "", family_clean)
-
-  # Remove numerical suffixes (e.g., "_7149")
-  family_clean <- sub("_[0-9]+$", "", family_clean)
-
-  # Remove extra whitespace
-  family_clean <- trimws(family_clean)
-
-  # Return NA if cleaning resulted in empty string
-  if (family_clean == "") {
-    return(NA_character_)
-  }
-
-  return(family_clean)
+  x <- as.character(family_string)
+  x <- sub("^[a-z]__", "", x)   # drop rank prefix (f__ etc.)
+  x <- sub("_[0-9]+$", "", x)   # drop trailing _<ncbi taxid>
+  x <- trimws(x)
+  bad <- is.na(x) | x == "" |
+    grepl("unassigned|unclassified|uncultured|metagenome|^NA$", x, ignore.case = TRUE)
+  x[bad] <- NA_character_
+  x
 }
 
 
@@ -322,6 +287,20 @@ jacobs_index <- function(r, p) {
 
 
 #' Calculate all selectivity indices for a fish group
+#'
+#' @section RETIRE -- no manuscript claim (PIPELINE_DIFF Sec 7B / Sec 3D):
+#' `calculate_selectivity()` and its `Selection_Type` classifier are RETIRED.
+#' They are built on **Ivlev's E**, an index artifact: E saturates at +/-1, is
+#' density-sensitive, and manufactures spurious "preference" from structural
+#' zeros (a taxon available at only one creek scores E = +1 wherever it is eaten
+#' because availability = 0). The `Selection_Type` cutoffs (E > 0.2 Preference /
+#' E < -0.2 Avoidance) inherit every one of those artifacts. **Chesson's alpha
+#' (`chesson_alpha`, density-invariant) is the only defensible electivity metric**
+#' and is what the manuscript's Stage-10 selectivity inference now uses.
+#'
+#' The definitions are retained here only so legacy documents parse; they have
+#' **no live call site** in the Stage-10 analysis (10_availability.Rmd)
+#' and MUST NOT carry a manuscript claim. Do not reintroduce them.
 #'
 #' @param diet_counts Data frame with Family and Count columns (diet)
 #' @param env_counts Data frame with Family and Count columns (environment)

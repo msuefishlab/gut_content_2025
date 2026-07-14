@@ -233,23 +233,37 @@ bash code/07_Analysis/05_blast_unassigned_parallel_submit.sh ps2
 Then, once the cluster has produced `ps{1,2}_blast_summary.tsv`, knit
 `code/07_Analysis/05_analyze_blast_results.Rmd` locally.
 
-#### Ecological analyses (06–12)
+> **Note (2026 audit migration):** the QC reports above now live in
+> `code/07_Analysis/diagnostics/` (the `05_*` BLAST block stays in root as a
+> self-contained HPCC unit). Rarefaction moved into R (fixed seed, depth 3000);
+> **run `Rscript code/07_Analysis/_reconcile_metadata.R` once before knitting.**
 
-Ecological analyses and manuscript figures using phyloseq, vegan, and ggplot2. All Rmd files source `core_setup.R`, which in turn loads the shared `gut_analysis_2026_helpers.R`.
+#### Ecological analyses (00–10, argument order)
 
-Render Rmd files manually in RStudio or with `rmarkdown::render()`. Outputs go to `output_data/07_Analysis/`.
+Ecological analyses and manuscript figures using phyloseq, vegan, and ggplot2.
+The numbered Rmds now follow **argument order** (the order `analysis_plan_v2.md`
+runs), not write order. Each sources `core_setup.R`, which loads
+`gut_analysis_2026_helpers.R` then `_models.R` (`00_metadata_summary.Rmd` is
+self-contained). Render manually; outputs go to `output_data/07_Analysis/`.
 
 | Script | Description |
 |--------|-------------|
-| `06_metadata_summary.Rmd` | Sample metadata summary tables (Word document output) |
-| `07_bale_creek_comprehensive_analysis.Rmd` | Full community dietary analysis for the Bale Creek mormyrid assemblage: alpha/beta diversity, PERMANOVA, taxonomic composition |
-| `08_pk_dietary_variation_complete.Rmd` | Dietary variation in *Paramormyrops kingsleyae*: geographic effects, individual variation, sex differences |
-| `09_pk_full_permanova_model.Rmd` | Comprehensive PERMANOVA model for *P. kingsleyae* diet composition |
-| `10_pk_simper_selectivity.Rmd` | SIMPER analysis and prey selectivity indices (Ivlev's E, Chesson's Alpha, Jacobs' D) |
-| `11_pk_spatial_dbmem_control.Rmd` | dbMEM spatial control for the waveform–diet effect |
-| `12_eod_waveform_pca.Rmd` | PCA of EOD waveform shape (from step-00 `measurement_data.csv`) and the confirmatory diet–EOD dbRDA: family-level Bray/Jaccard, site/size/sex conditioned out |
-| `core_setup.R` | Shared infrastructure: loads QIIME2 data (qiime2R), builds phyloseq subsets, sets global options; sourced by every analysis Rmd |
-| `gut_analysis_2026_helpers.R` | Shared helper functions: data loading, alpha/beta diversity, SIMPER drill-down, selectivity indices, visualization utilities |
+| `00_metadata_summary.Rmd` | Sample metadata summary tables (Word output; self-contained) |
+| `01_rarefaction_sweep.Rmd` | Depth sweep (1500/3000/6000), dropout-by-axis (PS1 depth confounded with region), Good's/iNEXT coverage |
+| `02_tracks.Rmd` | Two-track (ASV-floored / family) headline table, both primer sets |
+| `03_community_baseline.Rmd` | Balé multi-species site: alpha/beta diversity, PERMANOVA (waveform nested in species) |
+| `04_population_contrast.Rmd` | *P. kingsleyae* BP-vs-TP marginal PERMANOVA + betadisper + creek-level exact-permutation ceiling |
+| `05_noise_floor.Rmd` | Same-fish self-comparison sequencing-noise floor (powers the Stage-6 null) |
+| `06_eod_within_creek.Rmd` | **Direct test 1** — within-creek EOD→diet dbRDA (restricted permutations), variance guard, Mantel |
+| `07_spatial.Rmd` | Geography rival: `adespatial::dbmem`-conditioned dbRDA + nearest-neighbor morph geometry |
+| `08_enrichment.Rmd` | **Direct test 2** — cross-region enrichment reproducibility (two pre-specified floors; DESeq2 poscounts; SIMPER direction) |
+| `09_genetics.Rmd` | Population-history rival (genetic distances absent → report & stop, no proxy) |
+| `10_availability.Rmd` | Menu-precision gate, two-sided passive-sampling null + Chironomidae-excluded rerun, cross-site Chesson α, SIMPER + site-random `lmer` |
+| `core_setup.R` | Loads QIIME2 data, builds rarefied+flat phyloseq subsets, enforces GATE 0.4; sourced by every analysis Rmd |
+| `gut_analysis_2026_helpers.R` | Helpers: alpha diversity, SIMPER drill-downs, phylogeny/Balé matching, electivity math |
+| `_models.R` | Ported audit infra: constants, output harness, in-R object builders, proportion/PA distances, marginal PERMANOVA, exact site-permutation test |
+| `_reconcile_metadata.R` / `_availability_null.R` | Metadata preflight (Stage 0.5) / two-sided passive-null module |
+| `diagnostics/` · `exploratory/` · `diet_eod_rerun/` | QC reports · RETIRE items (no manuscript claim) · frozen audit-rerun reference (READ-ONLY) |
 
 ## Technical Specifications
 

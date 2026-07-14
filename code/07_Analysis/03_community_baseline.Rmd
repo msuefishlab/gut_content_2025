@@ -1,0 +1,946 @@
+---
+title: "Balé Creek Mormyrid Community Dietary Variation: Comprehensive Analysis"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    latex_engine: xelatex
+    keep_tex: false
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: flatly
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+header-includes:
+- \usepackage{longtable}
+- \usepackage{booktabs}
+- \usepackage{float}
+---
+
+```{r setup, include=FALSE}
+# Configure knitr
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 7,
+  fig.height = 4.5,
+  dpi = 300
+)
+
+# Set root and source core setup.
+# NOTE: source ONLY core_setup.R. It sources gut_analysis_2026_helpers.R and
+# THEN _models.R, so the vectorized clean_family_name() from _models.R wins
+# (family_glom() depends on it). Re-sourcing the helpers here would clobber it
+# with the non-vectorized legacy copy and break family_glom().
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+# Load required libraries
+library(tidyverse)
+library(phyloseq)
+library(vegan)
+library(knitr)
+library(kableExtra)
+library(patchwork)
+
+# This loads from core_setup.R (-> _models.R object layer):
+# - ps1_bale, ps2_bale : Balé subset, UNFILTERED, rarefied flat to 3000
+# - Object-layer API: track_A_filter(), family_glom(), diet_dist(),
+#   meta_df(), marginal_adonis(), betadisper_all(), analyze_alpha_diversity()
+# - Harness: write_table(), tag_finding(), stage_dir()
+# - GLOBAL_FAMILY_COLORS, color variables (bp_color, tp_color, ps1_color, ps2_color)
+
+# ---- Stage 3 run constants -------------------------------------------------
+DEV   <- FALSE                       # set TRUE for a fast dev knit
+NPERM <- if (DEV) 999 else 9999      # PERMANOVA / betadisper permutations
+STAGE <- "community_baseline"        # results dir under output_data/07_Analysis/
+stage_dir(STAGE)                     # ensure tables/figures/logs subdirs exist
+
+MIN_PER_SPECIES <- 3L                # species cutoff (see Data Preparation)
+MODEL_RHS  <- "Species + Waveform_Type + Sex + body_size"
+model_vars <- c("Species", "Waveform_Type", "Sex", "body_size")
+```
+
+# Overview
+
+## Biological Context
+
+This analysis examines dietary variation across the multi-species mormyrid
+community at Balé Creek, a single locality containing a diverse sympatric
+assemblage. In the study's overall design, waveform type is perfectly nested
+within collection site — no creek contains both morphs — so every between-creek
+BP-vs-TP comparison is confounded with everything else that differs between those
+creeks. **Balé Creek is the one exception, and its analytical value comes from
+that fact: because it contrasts *species within a single site*, it is the only
+analysis in the study that is free of the waveform–site confound.**
+
+Within this single site we can therefore ask:
+
+1. **Interspecific dietary differentiation**: Do different mormyrid species
+   exploit different prey resources?
+2. **Individual-level variation**: How do sex and body size contribute to
+   dietary variation within this community?
+3. **The waveform term**: at this site waveform is nested *within species*, so it
+   is reported only to confirm that it explains negligible variance once species
+   identity is in the model — not as a waveform effect (see interpretive warning
+   below).
+
+## Research Questions
+
+1. What is the relative contribution of **species identity** to dietary variation
+   among sympatric mormyrids?
+2. Do **sex** and **body size** explain additional variation beyond species?
+3. Are dietary patterns concordant between the **PS1 and PS2** primer sets, and
+   between the **two taxonomic grains** (ASV, family)?
+
+## Analytical Approach
+
+Following the audit specification (analysis_plan_v2.md, Stage 3), we report the
+headline effect at **both taxonomic grains** and in **both primer sets**:
+
+- **Track A — ASV level, abundance-filtered** (`track_A_filter()`): the finest
+  resolution, with a prevalence/abundance floor to exclude the stochastic rare
+  tail.
+- **Track B — family level** (`family_glom()`): the grain at which the
+  environmental invertebrate data exist, bought at the cost of resolution.
+
+All distances are computed on **relative abundances** (Bray–Curtis) or
+**presence/absence** (Jaccard), never on raw counts — the Track A floor runs
+after rarefaction, so raw-count distances would be silently un-standardized.
+
+The model core is:
+
+- **Marginal (Type III) PERMANOVA** (`marginal_adonis()`, `by = "margin"`) to
+  assess the independent contribution of each factor, with
+  `r ifelse(DEV, 999, 9999)` permutations.
+- **betadisper for every factor** (`betadisper_all()`) — mandatory, because a
+  significant PERMANOVA can reflect a difference in *dispersion* rather than in
+  *centroid*.
+- **Alpha diversity by species** (Shannon / Simpson / Chao1), carrying the
+  coverage caveat below.
+- **Dual primer-set × dual-grain reporting** so that concordance (or its
+  absence) is visible rather than assumed.
+
+> **Interpretive warning (Stage 3).** At Balé Creek waveform is nested within
+> species. A waveform term here is **not** interpretable as a waveform effect —
+> it is a species effect wearing a different label. We report it **only** to show
+> that it explains negligible variance once species is included, and we **do not
+> interpret it**.
+
+> **Coverage caveat (Stage 1.4).** Chao1 is a richness *estimator* that depends on
+> the rare tail of the count distribution and is therefore **coverage-limited** at
+> the analysis rarefaction depth. Shannon and Simpson likewise weight the rare
+> tail. Alpha-diversity results below must be read with this limitation in mind
+> wherever they are reported.
+
+**Key differences from the *P. kingsleyae* single-species analyses:** a
+multi-species community (rather than one species); no region factor (single
+locality); no parasite factor (absent in the Balé Creek samples); and a primary
+focus on species differences, with waveform present only as a nested control
+term.
+
+---
+
+# Data Preparation
+
+## Complete-Case Filtering and the Species Cutoff
+
+The shared objects `ps1_bale` / `ps2_bale` are already the Balé Creek subset,
+**unfiltered** and rarefied flat to `r ANALYSIS_DEPTH` reads (Stage 0 gate). Here
+we (1) restrict to complete cases on the model covariates and (2) apply the
+species cutoff.
+
+**Species cutoff — drop species with n < `r MIN_PER_SPECIES` (decided
+2026-07-13).** For consistency with the audit specification, species with fewer
+than three individuals are **dropped** rather than warned-and-kept, because such
+groups cannot support stable per-group estimates in a marginal PERMANOVA. Note
+that this is a decision recorded for consistency with the audit spec, **not** a
+blind pre-registration: the results under both the drop and the warn-and-keep
+options were already visible at the time of the decision, and we frame it that
+way here. The dropped species (all singletons or doubletons) are reported below.
+
+```{r data-prep-functions}
+# Coerce the modeling metadata to the expected factor / numeric types.
+model_meta <- function(ps) {
+  sd <- meta_df(ps)
+  sd$Species       <- factor(sd$Species)
+  sd$Sex           <- factor(sd$Sex)
+  sd$Waveform_Type <- factor(sd$Waveform_Type)
+  sd$body_size     <- as.numeric(sd$body_size)
+  sd
+}
+
+# Complete-case filter + drop species with < MIN_PER_SPECIES individuals.
+# Operates on the shared, unfiltered, rarefied Balé object; grain filtering
+# (Track A / Track B) is applied downstream, per analysis.
+prepare_bale_base <- function(ps, min_per_species = MIN_PER_SPECIES) {
+  psx <- complete_cases_ps(ps, model_vars)
+  sd  <- meta_df(psx)
+  tab <- table(droplevels(factor(sd$Species)))
+  keep_sp <- names(which(tab >= min_per_species))
+  dropped <- tab[tab < min_per_species]
+  psx <- prune_samples(sd$Species %in% keep_sp, psx)
+  psx <- prune_taxa(taxa_sums(psx) > 0, psx)
+  list(
+    ps        = psx,
+    tab       = tab,
+    dropped   = dropped,
+    kept      = keep_sp,
+    n_cc      = sum(tab),
+    n_kept    = nsamples(psx),
+    n_dropped = sum(dropped)
+  )
+}
+```
+
+```{r apply-filtering, echo=TRUE}
+bale_base <- list(
+  PS1 = prepare_bale_base(ps1_bale),
+  PS2 = prepare_bale_base(ps2_bale)
+)
+
+for (ps_name in c("PS1", "PS2")) {
+  b <- bale_base[[ps_name]]
+  cat(sprintf("\n=== %s ===\n", ps_name))
+  cat(sprintf("Complete cases: %d fish across %d species\n",
+              b$n_cc, length(b$tab)))
+  cat(sprintf("Dropped (n < %d): %d fish across %d species\n",
+              MIN_PER_SPECIES, b$n_dropped, length(b$dropped)))
+  if (length(b$dropped) > 0) {
+    for (sp in names(b$dropped))
+      cat(sprintf("   - %s (n = %d)\n", sp, b$dropped[[sp]]))
+  }
+  cat(sprintf("Retained: %d fish across %d species\n", b$n_kept, length(b$kept)))
+}
+
+# Record the species-cutoff decision as a finding.
+tag_finding(
+  STAGE, "3-species-cutoff", "verified-by-execution",
+  sprintf(paste0("Bale species cutoff = drop n<%d (decided 2026-07-13, both ",
+                 "cutoffs' results already visible). Dropped %d/%d fish (PS1) ",
+                 "and %d/%d fish (PS2); %d species retained in each primer set."),
+          MIN_PER_SPECIES,
+          bale_base$PS1$n_dropped, bale_base$PS1$n_cc,
+          bale_base$PS2$n_dropped, bale_base$PS2$n_cc,
+          length(bale_base$PS1$kept)))
+
+# Persist the drop table.
+drop_tbl <- bind_rows(lapply(c("PS1", "PS2"), function(pn) {
+  d <- bale_base[[pn]]$dropped
+  if (length(d) == 0) return(NULL)
+  data.frame(PrimerSet = pn, Species = names(d), n = as.integer(d))
+}))
+if (!is.null(drop_tbl)) write_table(drop_tbl, STAGE, "bale_species_dropped.csv")
+```
+
+## Build Both Grains
+
+```{r build-grains, echo=TRUE}
+# For each primer set, build the two analysis grains from the species-dropped
+# base object: Track A (ASV floor) and Track B (family glom). Drop any sample or
+# taxon left empty by the grain transform.
+build_grain <- function(base_ps, grain = c("ASV", "Family")) {
+  grain <- match.arg(grain)
+  psx <- if (grain == "Family") family_glom(base_ps) else track_A_filter(base_ps)
+  psx <- prune_samples(sample_sums(psx) > 0, psx)
+  psx <- prune_taxa(taxa_sums(psx) > 0, psx)
+  psx
+}
+
+grain_objs <- list()
+for (ps_name in c("PS1", "PS2")) {
+  base_ps <- bale_base[[ps_name]]$ps
+  grain_objs[[ps_name]] <- list(
+    ASV    = build_grain(base_ps, "ASV"),
+    Family = build_grain(base_ps, "Family")
+  )
+}
+
+# Track A (ASV) compatibility objects used by the ordination / alpha / figure
+# panels. Metadata is reordered to match the distance labels.
+build_comp <- function(psA) {
+  d    <- diet_dist(psA, "bray")
+  meta <- model_meta(psA)
+  meta <- meta[labels(d), , drop = FALSE]
+  list(ps_filtered = psA, metadata = meta, distance = d)
+}
+comp_ps1 <- build_comp(grain_objs$PS1$ASV)
+comp_ps2 <- build_comp(grain_objs$PS2$ASV)
+
+for (ps_name in c("PS1", "PS2")) {
+  for (glab in c("ASV", "Family")) {
+    psx <- grain_objs[[ps_name]][[glab]]
+    cat(sprintf("%s / %-6s : %2d fish, %3d taxa\n",
+                ps_name, glab, nsamples(psx), ntaxa(psx)))
+  }
+}
+```
+
+## Sample Size Summary
+
+```{r sample-size-summary}
+create_sample_summary <- function(metadata, ps_name) {
+  cat("\n### Sample Size Summary -", ps_name, "###\n\n")
+  cat("Total samples:", nrow(metadata), "\n\n")
+
+  cat("By Species:\n")
+  print(sort(table(droplevels(metadata$Species)), decreasing = TRUE))
+  cat("\n")
+
+  cat("By Waveform:\n"); print(table(metadata$Waveform_Type)); cat("\n")
+  cat("By Sex:\n");      print(table(metadata$Sex));           cat("\n")
+
+  cat("Species x Waveform cross-tabulation (note the nesting):\n")
+  cross_tab <- table(droplevels(metadata$Species), metadata$Waveform_Type)
+  print(cross_tab); cat("\n")
+
+  confounded_species <- rowSums(cross_tab > 0) == 1
+  if (any(confounded_species)) {
+    cat("Species monomorphic for waveform (illustrates the nesting):\n")
+    conf_names <- names(confounded_species)[confounded_species]
+    for (sp in conf_names) {
+      wf <- colnames(cross_tab)[cross_tab[sp, ] > 0]
+      cat("  -", sp, ":", wf, "\n")
+    }
+    cat("\n")
+  }
+
+  cat("Body size (SL) summary by Species:\n")
+  size_summary <- metadata %>%
+    group_by(Species) %>%
+    summarise(
+      n = n(),
+      mean_SL = mean(body_size, na.rm = TRUE),
+      sd_SL   = sd(body_size, na.rm = TRUE),
+      min_SL  = min(body_size, na.rm = TRUE),
+      max_SL  = max(body_size, na.rm = TRUE),
+      .groups = "drop"
+    )
+  print(kable(size_summary, digits = 1, format = "simple"))
+
+  list(species_counts = table(droplevels(metadata$Species)),
+       cross_tab = cross_tab, confounding = any(confounded_species))
+}
+
+summary_ps1 <- create_sample_summary(comp_ps1$metadata, "PS1")
+summary_ps2 <- create_sample_summary(comp_ps2$metadata, "PS2")
+```
+
+```{r sample-size-table}
+all_species <- union(names(summary_ps1$species_counts),
+                     names(summary_ps2$species_counts))
+sample_counts <- data.frame(
+  Species = all_species,
+  PS1_n = as.integer(summary_ps1$species_counts[all_species]),
+  PS2_n = as.integer(summary_ps2$species_counts[all_species])
+)
+sample_counts[is.na(sample_counts)] <- 0L
+
+kable(sample_counts,
+      col.names = c("Species", "PS1 (n)", "PS2 (n)"),
+      caption = "Sample sizes by species and primer set after complete-case filtering and the n>=3 species cutoff") %>%
+  kable_styling(latex_options = c("hold_position"))
+```
+
+---
+
+# Prey Composition Patterns
+
+## Family-Level Composition by Species
+
+```{r prey-composition}
+# Aggregate to family level on the species-dropped base object.
+ps1_bale_family <- tax_glom(bale_base$PS1$ps, taxrank = "Family", NArm = FALSE)
+ps2_bale_family <- tax_glom(bale_base$PS2$ps, taxrank = "Family", NArm = FALSE)
+
+# Transform to relative abundance
+ps1_rel <- transform_sample_counts(ps1_bale_family, function(x) x / sum(x))
+ps2_rel <- transform_sample_counts(ps2_bale_family, function(x) x / sum(x))
+
+# Create unified top families list
+get_top_families <- function(ps_list, n_top = 10) {
+  all_families <- character()
+  for (ps in ps_list) {
+    tax <- as.data.frame(tax_table(ps))
+    clean_families <- sapply(tax$Family, clean_family_name)
+    ps_rel <- transform_sample_counts(ps, function(x) x / sum(x))
+    otu_mat <- as.matrix(otu_table(ps_rel))
+    if (!taxa_are_rows(ps_rel)) otu_mat <- t(otu_mat)
+    family_totals <- tapply(rowSums(otu_mat), clean_families, sum)
+    family_totals <- family_totals[!is.na(names(family_totals))]
+    top_fams <- names(sort(family_totals, decreasing = TRUE)[1:min(n_top, length(family_totals))])
+    all_families <- c(all_families, top_fams)
+  }
+  unique(all_families)
+}
+
+top_families_unified <- get_top_families(list(ps1_bale_family, ps2_bale_family), n_top = 10)
+
+cat("Top prey families (unified across PS1 and PS2):\n")
+print(top_families_unified)
+
+# Ensure all top families have colors in global palette
+missing_families <- setdiff(top_families_unified, names(GLOBAL_FAMILY_COLORS))
+if (length(missing_families) > 0) {
+  distinct_colors <- c(
+    "#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377",
+    "#EE3377", "#009988", "#CC3311", "#EE7733", "#0077BB", "#33BBEE",
+    "#CC6677", "#882255", "#AA4499", "#117733", "#332288", "#44AA99"
+  )
+  used_colors <- GLOBAL_FAMILY_COLORS[names(GLOBAL_FAMILY_COLORS) != "Other"]
+  available_colors <- setdiff(distinct_colors, used_colors)
+  new_colors <- setNames(available_colors[1:length(missing_families)], missing_families)
+  GLOBAL_FAMILY_COLORS <- c(GLOBAL_FAMILY_COLORS, new_colors)
+}
+```
+
+```{r composition-barplot, fig.height=6, fig.width=10}
+ps1_melt <- psmelt(ps1_rel) %>% mutate(PrimerSet = "PS1")
+ps2_melt <- psmelt(ps2_rel) %>% mutate(PrimerSet = "PS2")
+ps_combined <- bind_rows(ps1_melt, ps2_melt)
+
+ps_combined$Species_clean <- clean_species_name(ps_combined$sample_Species)
+ps_combined$Family_clean  <- sapply(ps_combined$Family, clean_family_name)
+
+ps_agg <- ps_combined %>%
+  group_by(Species_clean, PrimerSet, Family_clean) %>%
+  summarise(Abundance = sum(Abundance), .groups = "drop") %>%
+  group_by(Species_clean, PrimerSet) %>%
+  mutate(RelAbund = Abundance / sum(Abundance))
+
+ps_final <- ps_agg %>%
+  mutate(Family_display = ifelse(Family_clean %in% top_families_unified,
+                                 Family_clean, "Other")) %>%
+  group_by(Species_clean, PrimerSet, Family_display) %>%
+  summarise(RelAbund = sum(RelAbund), .groups = "drop")
+
+ps_final$Family_display <- factor(ps_final$Family_display,
+                                  levels = c(top_families_unified, "Other"))
+
+ggplot(ps_final, aes(x = Species_clean, y = RelAbund, fill = Family_display)) +
+  geom_bar(stat = "identity", position = "stack") +
+  facet_wrap(~ PrimerSet, nrow = 1) +
+  scale_fill_manual(values = GLOBAL_FAMILY_COLORS, name = "Prey Family",
+                    drop = FALSE, na.value = "grey50") +
+  scale_y_continuous(labels = scales::percent) +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "right", legend.key.size = unit(0.4, "cm")) +
+  labs(x = "Fish Species", y = "Relative Abundance",
+       title = "Prey Family Composition by Species and Primer Set") +
+  guides(fill = guide_legend(ncol = 1))
+```
+
+---
+
+# Alpha Diversity Analysis
+
+Alpha diversity is computed on the Track A (ASV-level, abundance-filtered)
+objects with `analyze_alpha_diversity()`, which returns Shannon, Simpson, and
+Chao1, and selects a Shannon hypothesis test by a Shapiro–Wilk normality check
+(ANOVA if normal, Kruskal–Wallis otherwise). **All three indices are
+coverage-limited at the analysis depth (Stage 1.4); read the results with that
+caveat.**
+
+```{r alpha-diversity}
+alpha_ps1_bale <- analyze_alpha_diversity(comp_ps1$ps_filtered, "Species")
+alpha_ps2_bale <- analyze_alpha_diversity(comp_ps2$ps_filtered, "Species")
+
+report_alpha <- function(a, ps_name) {
+  cat(sprintf("=== %s Shannon diversity by Species ===\n", ps_name))
+  cat("Test type:", a$test_type, "\n")
+  cat("Shapiro-Wilk p-value:", round(a$shapiro_p, 4), "\n")
+  if (a$test_type == "Kruskal-Wallis") print(a$test) else print(summary(a$test))
+  cat("\n")
+}
+report_alpha(alpha_ps1_bale, "PS1")
+report_alpha(alpha_ps2_bale, "PS2")
+
+# Per-species medians of all three indices (coverage caveat carried).
+alpha_summary <- bind_rows(
+  alpha_ps1_bale$diversity %>% mutate(PrimerSet = "PS1"),
+  alpha_ps2_bale$diversity %>% mutate(PrimerSet = "PS2")
+) %>%
+  group_by(PrimerSet, Species) %>%
+  summarise(n = n(),
+            Shannon_med = round(median(Shannon), 3),
+            Simpson_med = round(median(Simpson), 3),
+            Chao1_med   = round(median(Chao1),   3),
+            .groups = "drop")
+write_table(as.data.frame(alpha_summary), STAGE, "bale_alpha_by_species.csv")
+print(kable(alpha_summary, format = "simple",
+            caption = "Alpha diversity (Shannon/Simpson/Chao1) medians by species. Chao1 is a richness ESTIMATOR and is coverage-limited (Stage 1.4)."))
+```
+
+```{r alpha-boxplot, fig.height=5, fig.width=10}
+div_ps1 <- estimate_richness(comp_ps1$ps_filtered, measures = "Shannon")
+div_ps1$Species   <- comp_ps1$metadata$Species
+div_ps1$PrimerSet <- "PS1"
+
+div_ps2 <- estimate_richness(comp_ps2$ps_filtered, measures = "Shannon")
+div_ps2$Species   <- comp_ps2$metadata$Species
+div_ps2$PrimerSet <- "PS2"
+
+div_combined <- bind_rows(div_ps1, div_ps2)
+div_combined$PrimerSet <- factor(div_combined$PrimerSet, levels = c("PS1", "PS2"))
+
+ggplot(div_combined, aes(x = Species, y = Shannon, fill = PrimerSet)) +
+  geom_boxplot(alpha = 0.7, position = position_dodge(0.8)) +
+  scale_fill_manual(values = c(PS1 = ps1_color, PS2 = ps2_color)) +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "bottom") +
+  labs(x = "Fish Species", y = "Shannon Diversity", fill = "Primer Set",
+       title = "Shannon Diversity by Species and Primer Set")
+```
+
+---
+
+# Beta Diversity: Comprehensive PERMANOVA
+
+## Marginal (Type III) Tests — Both Grains x Both Primer Sets
+
+The full marginal PERMANOVA is fit for every primer-set x grain combination.
+A primer set is **skipped** at a grain if fewer than 12 fish remain (logged).
+
+```{r permanova-marginal, echo=TRUE}
+bale_models <- list(); bale_disp <- list()
+
+for (ps_name in c("PS1", "PS2")) {
+  for (glab in c("ASV", "Family")) {
+    psx <- grain_objs[[ps_name]][[glab]]
+    sd  <- model_meta(psx)
+    if (nsamples(psx) < 12) {
+      message(sprintf("SKIP %s / %s: n = %d (< 12)", ps_name, glab, nsamples(psx)))
+      next
+    }
+    dmat <- diet_dist(psx, "bray")   # Bray-Curtis on relative abundances
+
+    at <- marginal_adonis(dmat, sd, MODEL_RHS, nperm = NPERM)
+    at$PrimerSet <- ps_name; at$Grain <- glab
+    bale_models[[paste(ps_name, glab)]] <- at
+
+    bd <- betadisper_all(dmat, sd, c("Species", "Waveform_Type", "Sex"),
+                         nperm = NPERM)
+    bd$PrimerSet <- ps_name; bd$Grain <- glab
+    bale_disp[[paste(ps_name, glab)]] <- bd
+  }
+}
+bale_models <- do.call(rbind, bale_models); rownames(bale_models) <- NULL
+bale_disp   <- do.call(rbind, bale_disp);   rownames(bale_disp)   <- NULL
+
+write_table(bale_models, STAGE, "bale_permanova.csv")
+write_table(bale_disp,   STAGE, "bale_betadisper.csv")
+```
+
+```{r permanova-table}
+# Headline Species / Waveform R2 across both grains x both primer sets.
+headline <- bale_models %>%
+  filter(term %in% c("Species", "Waveform_Type", "Sex", "body_size")) %>%
+  mutate(Factor = recode(term, Waveform_Type = "Waveform",
+                         body_size = "Body size"),
+         `R2 (%)` = round(R2 * 100, 2),
+         F = round(F, 2),
+         p = `Pr(>F)`) %>%
+  select(PrimerSet, Grain, Factor, Df, `R2 (%)`, F, p) %>%
+  arrange(PrimerSet, Grain, desc(`R2 (%)`))
+
+print(kable(headline, format = "simple",
+            caption = "Marginal (Type III) PERMANOVA: both grains x both primer sets. Species is the dominant term; Waveform is negligible (nested within species -- do not interpret)."))
+
+# Track A (ASV) effect tables for inline references and the effect-size panel.
+effects_tbl <- function(models, ps_name, grain = "ASV") {
+  models %>%
+    filter(PrimerSet == ps_name, Grain == grain,
+           term %in% c("Species", "Waveform_Type", "Sex", "body_size")) %>%
+    transmute(Factor = recode(term, Waveform_Type = "Waveform",
+                              body_size = "Body size"),
+              Df, SumOfSqs, R2, R2_pct = R2 * 100, F, P_value = `Pr(>F)`) %>%
+    arrange(desc(R2_pct))
+}
+effects_ps1 <- effects_tbl(bale_models, "PS1", "ASV")
+effects_ps2 <- effects_tbl(bale_models, "PS2", "ASV")
+```
+
+## The Waveform Term Is Nested Within Species — Do Not Interpret It
+
+At Balé Creek waveform does not vary within species; it is a species label under
+another name. We report the marginal waveform R² **only** to demonstrate that,
+once species identity is in the model, waveform explains negligible variance.
+
+```{r waveform-nested-findings}
+wf_rows <- bale_models %>% filter(term == "Waveform_Type")
+for (k in seq_len(nrow(wf_rows))) {
+  r <- wf_rows[k, ]
+  cat(sprintf("Bale %s / %s: Waveform R2 = %.4f, p = %.3f -- negligible once Species is included.\n",
+              r$PrimerSet, r$Grain, r$R2, r$`Pr(>F)`))
+  tag_finding(
+    STAGE, sprintf("3-waveform-nested-%s-%s", r$PrimerSet, r$Grain),
+    "verified-by-execution",
+    sprintf(paste0("Bale %s/%s: once Species is included, Waveform R2=%.4f ",
+                   "(p=%.3f) -- negligible. Waveform is nested within species ",
+                   "here; do not interpret it -- it is a species effect wearing ",
+                   "a different label."),
+            r$PrimerSet, r$Grain, r$R2, r$`Pr(>F)`))
+}
+```
+
+## betadisper (Homogeneity of Dispersion) — Every Factor, Both Grains
+
+PERMANOVA tests whether group **centroids** differ, but returns a significant
+result when groups share a centroid and differ in **spread**. Where dispersion
+is heterogeneous (p < 0.05), the corresponding PERMANOVA term **cannot** be read
+as a pure centroid difference, and this is flagged wherever that factor is
+discussed.
+
+```{r betadisper-table}
+disp_display <- bale_disp %>%
+  mutate(Factor = recode(factor, Waveform_Type = "Waveform"),
+         disp_F = round(disp_F, 3),
+         Heterogeneous = ifelse(!is.na(disp_p) & disp_p < 0.05, "YES", "")) %>%
+  select(PrimerSet, Grain, Factor, disp_F, disp_p, Heterogeneous)
+
+print(kable(disp_display, format = "simple",
+            col.names = c("Primer Set", "Grain", "Factor", "F", "p", "Heterog.?"),
+            caption = "betadisper permutation tests. Heterogeneous dispersion (p<0.05) means the PERMANOVA term for that factor cannot be read as a pure centroid effect."))
+```
+
+## PCoA Ordination (Track A, both primer sets)
+
+```{r pcoa-ps1, fig.height=5, fig.width=7}
+pcoa_ps1 <- cmdscale(comp_ps1$distance, eig = TRUE, k = 2)
+var_exp_ps1 <- pcoa_ps1$eig / sum(pcoa_ps1$eig) * 100
+
+pcoa_df_ps1 <- data.frame(
+  PC1 = pcoa_ps1$points[, 1],
+  PC2 = pcoa_ps1$points[, 2],
+  Waveform = comp_ps1$metadata$Waveform_Type,
+  Species  = comp_ps1$metadata$Species,
+  Sex      = comp_ps1$metadata$Sex
+)
+
+ggplot(pcoa_df_ps1, aes(x = PC1, y = PC2, color = Species, shape = Waveform)) +
+  geom_point(size = 3, alpha = 0.7) +
+  stat_ellipse(aes(group = Species), type = "norm", level = 0.95) +
+  scale_shape_manual(values = c(BP = 17, TP = 16)) +
+  labs(x = paste0("PC1 (", round(var_exp_ps1[1], 1), "%)"),
+       y = paste0("PC2 (", round(var_exp_ps1[2], 1), "%)"),
+       title = "PCoA of Dietary Variation - PS1 (Track A / ASV)",
+       subtitle = "Bray-Curtis dissimilarity") +
+  theme_minimal(base_size = 11) + theme(legend.position = "right")
+```
+
+```{r pcoa-ps2, fig.height=5, fig.width=7}
+pcoa_ps2 <- cmdscale(comp_ps2$distance, eig = TRUE, k = 2)
+var_exp_ps2 <- pcoa_ps2$eig / sum(pcoa_ps2$eig) * 100
+
+pcoa_df_ps2 <- data.frame(
+  PC1 = pcoa_ps2$points[, 1],
+  PC2 = pcoa_ps2$points[, 2],
+  Waveform = comp_ps2$metadata$Waveform_Type,
+  Species  = comp_ps2$metadata$Species,
+  Sex      = comp_ps2$metadata$Sex
+)
+
+ggplot(pcoa_df_ps2, aes(x = PC1, y = PC2, color = Species, shape = Waveform)) +
+  geom_point(size = 3, alpha = 0.7) +
+  stat_ellipse(aes(group = Species), type = "norm", level = 0.95) +
+  scale_shape_manual(values = c(BP = 17, TP = 16)) +
+  labs(x = paste0("PC1 (", round(var_exp_ps2[1], 1), "%)"),
+       y = paste0("PC2 (", round(var_exp_ps2[2], 1), "%)"),
+       title = "PCoA of Dietary Variation - PS2 (Track A / ASV)",
+       subtitle = "Bray-Curtis dissimilarity") +
+  theme_minimal(base_size = 11) + theme(legend.position = "right")
+```
+
+## Variance Partitioning — RETIRED
+
+Variance partitioning (`varpart`, two- and three-way) has been **retired** from
+this analysis and carries **no manuscript claim**. At Balé Creek waveform is
+nested within species, so a Venn reading "pure waveform X%, shared ~0%" reflects
+**balanced-design orthogonality — a consequence of the design being crossed —
+not deconfounding** (analysis_plan_v2.md Stage 4.2; PIPELINE_DIFF §7B). The
+extracted code is quarantined at
+`code/07_Analysis/exploratory/varpart_bale.R` for the record only; it is not
+sourced by this document and produces no manuscript-facing output.
+
+```{r variance-partitioning-retired, eval=FALSE, echo=TRUE}
+# RETIRED — see code/07_Analysis/exploratory/varpart_bale.R (no manuscript claim).
+# varpart(...) intentionally not run.
+```
+
+## Dispersion-Test Diagnostic Plots (Track A)
+
+```{r dispersion-plots, fig.height=6, fig.width=10}
+par(mfrow = c(2, 3))
+for (ps_name in c("PS1", "PS2")) {
+  cc <- if (ps_name == "PS1") comp_ps1 else comp_ps2
+  Dm <- as.matrix(cc$distance)
+  for (f in c("Species", "Waveform_Type", "Sex")) {
+    g  <- cc$metadata[[f]]; ok <- !is.na(g)
+    bd <- betadisper(as.dist(Dm[ok, ok]), factor(g[ok]))
+    plot(bd, main = sprintf("%s: %s", ps_name, sub("_Type", "", f)))
+  }
+}
+par(mfrow = c(1, 1))
+```
+
+---
+
+# Publication Figure: 4-Panel Synthesis
+
+```{r panel-functions}
+# Panel A: Prey Composition (Species x Primer Set)
+create_panel_a_bale <- function(ps1_family, ps2_family, top_families) {
+  ps1_rel <- transform_sample_counts(ps1_family, function(x) x / sum(x))
+  ps2_rel <- transform_sample_counts(ps2_family, function(x) x / sum(x))
+
+  ps1_melt <- psmelt(ps1_rel) %>% mutate(PrimerSet = "PS1")
+  ps2_melt <- psmelt(ps2_rel) %>% mutate(PrimerSet = "PS2")
+  ps_combined <- bind_rows(ps1_melt, ps2_melt)
+
+  ps_combined$Species_clean <- clean_species_name(ps_combined$sample_Species)
+  ps_combined$Family_clean  <- sapply(ps_combined$Family, clean_family_name)
+
+  ps_agg <- ps_combined %>%
+    group_by(Species_clean, PrimerSet, Family_clean) %>%
+    summarise(Abundance = sum(Abundance), .groups = "drop") %>%
+    group_by(Species_clean, PrimerSet) %>%
+    mutate(RelAbund = Abundance / sum(Abundance))
+
+  ps_final <- ps_agg %>%
+    mutate(Family_display = ifelse(Family_clean %in% top_families,
+                                   Family_clean, "Other")) %>%
+    group_by(Species_clean, PrimerSet, Family_display) %>%
+    summarise(RelAbund = sum(RelAbund), .groups = "drop")
+
+  ps_final$Family_display <- factor(ps_final$Family_display,
+                                    levels = c(top_families, "Other"))
+
+  ggplot(ps_final, aes(x = Species_clean, y = RelAbund, fill = Family_display)) +
+    geom_bar(stat = "identity", position = "stack") +
+    facet_wrap(~ PrimerSet, nrow = 1) +
+    scale_fill_manual(values = GLOBAL_FAMILY_COLORS, name = "Prey Family",
+                      drop = FALSE) +
+    scale_y_continuous(labels = scales::percent) +
+    theme_minimal(base_size = 9) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+          legend.position = "right", legend.key.size = unit(0.3, "cm")) +
+    labs(x = "Fish Species", y = "Relative Abundance") +
+    guides(fill = guide_legend(ncol = 1))
+}
+
+# Panel B: Shannon Diversity (Species x Primer Set)
+create_panel_b_bale <- function(comp_ps1, comp_ps2) {
+  div_ps1 <- estimate_richness(comp_ps1$ps_filtered, measures = "Shannon")
+  div_ps1$Species <- comp_ps1$metadata$Species; div_ps1$PrimerSet <- "PS1"
+  div_ps2 <- estimate_richness(comp_ps2$ps_filtered, measures = "Shannon")
+  div_ps2$Species <- comp_ps2$metadata$Species; div_ps2$PrimerSet <- "PS2"
+  div_combined <- bind_rows(div_ps1, div_ps2)
+  div_combined$PrimerSet <- factor(div_combined$PrimerSet, levels = c("PS1", "PS2"))
+
+  ggplot(div_combined, aes(x = Species, y = Shannon, fill = PrimerSet)) +
+    geom_boxplot(alpha = 0.7, position = position_dodge(0.8)) +
+    scale_fill_manual(values = c(PS1 = ps1_color, PS2 = ps2_color)) +
+    theme_minimal(base_size = 9) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+          legend.position = "bottom") +
+    labs(x = "Fish Species", y = "Shannon Diversity", fill = "Primer Set")
+}
+
+# Panel C: PCoA (Beta Diversity) - Track A, PS1
+create_panel_c_bale <- function(comp_ps1) {
+  pcoa_result <- cmdscale(comp_ps1$distance, eig = TRUE, k = 2)
+  var_exp <- pcoa_result$eig / sum(pcoa_result$eig) * 100
+  pcoa_df <- data.frame(
+    PC1 = pcoa_result$points[, 1], PC2 = pcoa_result$points[, 2],
+    Waveform = comp_ps1$metadata$Waveform_Type,
+    Species  = comp_ps1$metadata$Species
+  )
+  ggplot(pcoa_df, aes(x = PC1, y = PC2, color = Species, shape = Waveform)) +
+    geom_point(size = 2.5, alpha = 0.7) +
+    stat_ellipse(aes(group = Species), type = "norm", level = 0.95) +
+    scale_shape_manual(values = c(BP = 17, TP = 16)) +
+    labs(x = paste0("PC1 (", round(var_exp[1], 1), "%)"),
+         y = paste0("PC2 (", round(var_exp[2], 1), "%)")) +
+    annotate("text", x = Inf, y = -Inf, label = "PS2 concordant; Fig. SX",
+             hjust = 1.1, vjust = -0.5, size = 2.5, fontface = "italic") +
+    theme_minimal(base_size = 9) +
+    theme(legend.position = "right", legend.key.size = unit(0.3, "cm"))
+}
+
+# Panel D: PERMANOVA marginal effect sizes (Track A, both primer sets)
+create_panel_d_bale <- function(effects_long) {
+  factor_colors <- c("Species" = "#009E73", "Waveform" = "#0072B2",
+                     "Sex" = "#E69F00", "Body size" = "#8C8C8C")
+  factor_order <- effects_long %>%
+    group_by(Factor) %>% summarise(Mean_R2 = mean(R2), .groups = "drop") %>%
+    arrange(desc(Mean_R2)) %>% pull(Factor)
+  effects_long$Factor <- factor(effects_long$Factor, levels = factor_order)
+
+  ggplot(effects_long, aes(x = R2, y = Factor, color = Factor)) +
+    geom_point(aes(shape = PrimerSet,
+                   fill = if_else(Significant, as.character(Factor), NA_character_)),
+               size = 4, stroke = 1.2) +
+    geom_line(aes(group = Factor), color = "gray70", linewidth = 0.5) +
+    scale_shape_manual(values = c(PS1 = 21, PS2 = 23)) +
+    scale_color_manual(values = factor_colors) +
+    scale_fill_manual(values = factor_colors, na.value = "white", guide = "none") +
+    labs(x = expression(paste(R^2, " (Marginal Effect Size)")), y = "") +
+    theme_minimal(base_size = 9) +
+    theme(legend.position = "bottom", legend.title = element_text(size = 8))
+}
+```
+
+```{r generate-panels, fig.height=8, fig.width=10}
+effects_long <- bind_rows(
+  effects_ps1 %>% mutate(PrimerSet = "PS1"),
+  effects_ps2 %>% mutate(PrimerSet = "PS2")
+) %>% mutate(Significant = P_value < 0.05)
+
+panelA <- create_panel_a_bale(ps1_bale_family, ps2_bale_family, top_families_unified)
+panelB <- create_panel_b_bale(comp_ps1, comp_ps2)
+panelC <- create_panel_c_bale(comp_ps1)
+panelD <- create_panel_d_bale(effects_long)
+
+fig_main <- (panelA / panelC) | (panelB / panelD) +
+  plot_layout(widths = c(2, 1)) +
+  plot_annotation(tag_levels = 'A') &
+  theme(plot.tag = element_text(size = 14, face = "bold"),
+        text = element_text(family = "sans", size = 9))
+
+print(fig_main)
+
+fig_dir <- file.path(stage_dir(STAGE), "figures")   # output_data/07_Analysis/community_baseline/figures/
+ggsave(file.path(fig_dir, "bale_creek_comprehensive_figure.pdf"),
+       fig_main, width = 10, height = 8, units = "in", dpi = 300)
+ggsave(file.path(fig_dir, "bale_creek_comprehensive_figure.png"),
+       fig_main, width = 10, height = 8, units = "in", dpi = 300)
+
+cat("Figure saved to", fig_dir, "\n")
+```
+
+---
+
+# Supplemental Analyses
+
+## PS2 PCoA (Supplemental Figure)
+
+```{r ps2-pcoa-supplemental, fig.height=5, fig.width=7}
+pcoa_ps2_supp <- create_panel_c_bale(comp_ps2) +
+  labs(title = "PS2: Concordant dietary patterns") +
+  annotate("text", x = Inf, y = -Inf, label = "Supplemental Figure",
+           hjust = 1.1, vjust = -0.5, size = 2.5, fontface = "italic")
+print(pcoa_ps2_supp)
+
+ggsave(file.path(stage_dir(STAGE), "figures", "bale_creek_ps2_pcoa.pdf"),
+       pcoa_ps2_supp, width = 6, height = 5, units = "in", dpi = 300)
+```
+
+---
+
+# Summary and Interpretation
+
+## Key Findings
+
+### 1. Species Identity Is the Dominant Axis
+
+**Species identity** is by far the strongest predictor of dietary composition:
+R² = `r round(effects_ps1$R2_pct[effects_ps1$Factor == "Species"], 1)`% (PS1,
+Track A), `r round(effects_ps2$R2_pct[effects_ps2$Factor == "Species"], 1)`%
+(PS2, Track A), significant in both primer sets and at **both grains** (see the
+both-grains table above). This indicates substantial dietary partitioning among
+the sympatric mormyrid species at Balé Creek — a natural-history result that
+holds *within a single site* and therefore does not depend on any between-creek
+comparison.
+
+### 2. The Waveform Term (Do Not Interpret)
+
+**Waveform** explains negligible variance once species is included: R² =
+`r round(effects_ps1$R2_pct[effects_ps1$Factor == "Waveform"], 1)`% (PS1),
+`r round(effects_ps2$R2_pct[effects_ps2$Factor == "Waveform"], 1)`% (PS2), and is
+non-significant. This is expected and is reported for one reason only: at Balé
+Creek waveform is nested within species. **Do not interpret it — it is a species
+effect wearing a different label.**
+
+### 3. Individual Factors
+
+Sex (R² = `r round(effects_ps1$R2_pct[effects_ps1$Factor == "Sex"], 1)`% PS1,
+`r round(effects_ps2$R2_pct[effects_ps2$Factor == "Sex"], 1)`% PS2) and body size
+(R² = `r round(effects_ps1$R2_pct[effects_ps1$Factor == "Body size"], 1)`% PS1,
+`r round(effects_ps2$R2_pct[effects_ps2$Factor == "Body size"], 1)`% PS2)
+contribute small marginal effects. Body size reaches significance in some
+primer-set × grain combinations (see the both-grains table); sex does not.
+
+### 4. Cross-Primer and Cross-Grain Concordance
+
+The ranking of effect sizes — Species >> the individual and nested terms — is
+concordant across **both primer sets** and **both taxonomic grains** (ASV and
+family). Cross-primer concordance is the strongest available evidence in this
+study, and the ordinations (PS1 and PS2) show the same species-structured pattern.
+
+### 5. Dispersion Considerations
+
+```{r dispersion-summary}
+het <- bale_disp %>% filter(!is.na(disp_p) & disp_p < 0.05)
+if (nrow(het) > 0) {
+  cat("Heterogeneous dispersion (betadisper p < 0.05) detected for:\n")
+  for (i in seq_len(nrow(het))) {
+    r <- het[i, ]
+    cat(sprintf("  - %s (%s / %s): F = %.2f, p = %.3f\n",
+                sub("_Type", "", r$factor), r$PrimerSet, r$Grain,
+                r$disp_F, r$disp_p))
+  }
+  cat("\nFor these factors, the PERMANOVA result cannot be read as a pure\n")
+  cat("centroid difference: a dispersion (spread) difference may contribute.\n")
+  cat("Note that heterogeneous SPECIES dispersion is expected and biologically\n")
+  cat("ordinary in a multi-species assemblage (specialists vs generalists), and\n")
+  cat("does not undermine the species-partitioning conclusion.\n")
+} else {
+  cat("All betadisper tests non-significant (p > 0.05): PERMANOVA terms can be\n")
+  cat("read as centroid differences.\n")
+}
+```
+
+## Biological Interpretation
+
+The Balé Creek mormyrid community shows strong dietary partitioning at the
+species level, consistent with niche differentiation facilitating coexistence in
+a species-rich sympatric assemblage. Because this contrast is made *within a
+single site*, it is uniquely free of the waveform–site confound that governs the
+rest of the study: the species signal cannot be an artifact of comparing one set
+of creeks to another. The waveform term, by contrast, is nested within species
+here and carries no independent meaning — it is reported only to confirm that it
+adds nothing once species is accounted for.
+
+Sex and body size structure diet only weakly in this community, indicating that
+dietary variation at Balé Creek is organized primarily by species identity rather
+than by individual-level traits.
+
+## Study Scope and Limitations
+
+1. **Waveform is not interpretable here.** At Balé Creek waveform is nested within
+   species; the waveform term is a species effect under another name and is not
+   read as an electrosensory effect. The population-level waveform contrast is
+   addressed in the *P. kingsleyae* analyses, subject to its own (severe)
+   confound.
+2. **Coverage-limited alpha diversity.** Shannon, Simpson, and especially Chao1
+   depend on the rare tail and are coverage-limited at the analysis rarefaction
+   depth (Stage 1.4).
+3. **Species dispersion heterogeneity.** Where present, betadisper heterogeneity
+   for species means the corresponding PERMANOVA term mixes centroid and spread
+   differences; this is ordinary in a multi-species assemblage.
+4. **Unbalanced sample sizes and a single locality.** Species with fewer than
+   three individuals were dropped; a single site cannot address geographic
+   variation, and this is a temporal snapshot.
+
+---
+
+# Session Information
+
+```{r session-info}
+sessionInfo()
+```

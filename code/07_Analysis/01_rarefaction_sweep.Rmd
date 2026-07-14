@@ -1,0 +1,310 @@
+---
+title: "Stage 1 — Rarefaction Depth: Sweep, Do Not Optimize"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 4.5, dpi = 300)
+
+# Development switch: DEV = TRUE runs a fast pass (fewer permutations) for
+# iteration; the manuscript is knit with DEV = FALSE. Nothing about the result
+# depends on this except Monte-Carlo error on the permutation p-values.
+DEV   <- FALSE
+NPERM <- if (DEV) 999 else 9999
+
+# Root + object-layer API. core_setup.R builds ps1/ps2 (rarefied, flat at 3000)
+# and, via _models.R, exposes the fresh object builders used below:
+#   build_ps_raw() (NON-rarefied), rarefy_to(), family_glom(), track_A_filter(),
+#   diet_dist(), pk_core_model_ps(), marginal_adonis(), goods_coverage(),
+#   the output harness (stage_dir/write_table/tag_finding/write_session_info),
+#   and the constants RERUN_SEED / SWEEP_DEPTHS / ANALYSIS_DEPTH.
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+suppressPackageStartupMessages({library(iNEXT); library(dplyr); library(tidyr)})
+
+STAGE <- "01_rarefaction_sweep"
+open_log(STAGE)
+set.seed(RERUN_SEED)
+```
+
+# Stage 1 — Rarefaction depth: sweep, do not optimize
+
+**There is no single correct rarefaction depth.** The right depth depends on
+what is being estimated. This stage does **not** search for an optimum; it
+characterizes the *sensitivity* of the headline result to depth, and — more
+important — asks whether the choice of depth is entangled with the very axis
+under test.
+
+Two principles govern the reading of everything below (analysis plan, Stage 1):
+
+> *"There is no single correct rarefaction depth... characterize the
+> sensitivity."*
+
+> *"If depth is confounded with the test axes, a higher threshold is the biased
+> choice, not the safe one."*
+
+Rarefaction discards samples below the threshold. If shallow-sequenced samples
+are randomly distributed across the design, raising the threshold costs sample
+size and nothing else. But if sequencing depth is correlated with the variables
+under test — if one waveform, one region, or one creek systematically sequenced
+more shallowly — then raising the threshold **preferentially deletes samples
+along the axis being tested**, biasing the contrast. That failure mode is
+serious, easily missed, and pre-registered here as a check (Stage 1.2). It is
+also, as it turns out, a real finding in these data.
+
+We sweep three depths spanning the plausible range — a low, a middle
+(the depth the downstream pipeline uses), and a high value:
+`r paste(names(SWEEP_DEPTHS), unname(SWEEP_DEPTHS), sep = "=", collapse = ", ")`.
+
+```{r build-raw, include=FALSE}
+# Stage 1 inherently needs the NON-rarefied objects: the sweep must see the full
+# per-sample read totals to decide which samples each depth would retain/drop.
+meta <- load_canonical_meta()
+raw  <- list(PS1 = build_ps_raw(1, meta), PS2 = build_ps_raw(2, meta))
+```
+
+## 1.1 / 1.2 Retention and dropout composition across depths
+
+For each primer set × depth we report the number of samples **retained**, and
+the composition of the **dropped** samples by waveform, region, and creek.
+Then, on the *P. kingsleyae* core subset, we test directly whether read depth is
+associated with waveform or region — the pre-registered confounding check.
+
+```{r dropout, include=FALSE}
+dropout_rows <- list()
+confound_rows <- list()
+for (ps_name in names(raw)) {
+  ps <- raw[[ps_name]]
+  ss <- sample_sums(ps)
+  sd <- as(sample_data(ps), "data.frame")
+  for (d in SWEEP_DEPTHS) {
+    dropped <- ss < d
+    retained_n <- sum(!dropped)
+    comp <- function(var) {
+      tb <- table(sd[[var]][dropped])
+      if (length(tb) == 0) return("(none dropped)")
+      paste(sprintf("%s=%d", names(tb), as.integer(tb)), collapse = "; ")
+    }
+    rr_log(sprintf("%s depth %d: retained %d / %d (dropped %d)",
+                   ps_name, d, retained_n, nsamples(ps), sum(dropped)))
+    rr_log(sprintf("    dropped by waveform: %s", comp("Waveform_Type")))
+    rr_log(sprintf("    dropped by region2 : %s", comp("region2")))
+    rr_log(sprintf("    dropped by creek   : %s", comp("creek")))
+    dropout_rows[[paste(ps_name, d)]] <- data.frame(
+      primerset = ps_name, depth = d,
+      n_total = nsamples(ps), n_retained = retained_n, n_dropped = sum(dropped),
+      dropped_BP = sum(dropped & sd$Waveform_Type == "BP", na.rm = TRUE),
+      dropped_TP = sum(dropped & sd$Waveform_Type == "TP", na.rm = TRUE),
+      dropped_North = sum(dropped & sd$region2 == "North", na.rm = TRUE),
+      dropped_South = sum(dropped & sd$region2 == "South", na.rm = TRUE),
+      dropped_creeks = comp("creek"),
+      stringsAsFactors = FALSE)
+  }
+  # 1.2 formal confounding check on the PK core (depth ~ waveform / region)
+  pk <- sd$pk_core
+  if (sum(pk, na.rm = TRUE) > 5) {
+    wf <- sd$Waveform_Type[pk]; rg <- sd$region2[pk]; dp <- ss[pk]
+    kw_wf <- suppressWarnings(kruskal.test(dp, factor(wf))$p.value)
+    kw_rg <- suppressWarnings(kruskal.test(dp, factor(rg))$p.value)
+    confound_rows[[ps_name]] <- data.frame(
+      primerset = ps_name, n_pk_core = sum(pk, na.rm = TRUE),
+      KW_p_depth_vs_waveform = kw_wf, KW_p_depth_vs_region = kw_rg,
+      stringsAsFactors = FALSE)
+    rr_log(sprintf("%s depth-vs-axis (PK core): KW p depth~waveform=%.3g ; depth~region=%.3g",
+                   ps_name, kw_wf, kw_rg))
+    tag_finding(STAGE, sprintf("1.2-depth-confound-%s", ps_name),
+                "verified-by-execution",
+                sprintf("%s: read depth vs waveform p=%.3g, vs region p=%.3g (PK core). If small, a higher threshold is the biased choice.",
+                        ps_name, kw_wf, kw_rg))
+  }
+}
+dropout_tab  <- do.call(rbind, dropout_rows)
+confound_tab <- do.call(rbind, confound_rows)
+write_table(dropout_tab, STAGE, "dropout_composition.csv")
+write_table(confound_tab, STAGE, "depth_confounding.csv")
+```
+
+```{r dropout-show, echo=FALSE}
+knitr::kable(dropout_tab, row.names = FALSE,
+             caption = "Samples retained and dropped-sample composition, by primer set and depth.")
+```
+
+### The depth–region confound
+
+The pre-registered check asks whether per-sample read depth is associated with
+the test axes on the *P. kingsleyae* core. It is:
+
+```{r confound-show, echo=FALSE}
+knitr::kable(confound_tab, row.names = FALSE, digits = 3,
+             caption = "Kruskal-Wallis test of read depth against waveform and region (PK core).")
+```
+
+```{r confound-prose, echo=FALSE, results='asis'}
+ps1c <- confound_tab[confound_tab$primerset == "PS1", ]
+cat(sprintf(
+"In PS1, read depth is strongly associated with **region** (Kruskal-Wallis p = %.2g), and the dropped samples are drawn overwhelmingly from one side of the design. This is exactly the failure mode the check exists to catch: because depth tracks region, and region is bundled with waveform by the sampling design, raising the rarefaction threshold does not just cost sample size — it preferentially deletes samples along the test axis. **A higher threshold is therefore the biased choice here, not the conservative one.** This is both a pre-registered check and a substantive result; it is surfaced, not buried.\n\n",
+ps1c$KW_p_depth_vs_region))
+```
+
+## 1.3 Coverage diagnostics (Good's + iNEXT)
+
+Rarefying to depth *N* is only adequate if *N* reads actually capture the
+diversity present in a sample. Below: per-sample **Good's coverage** (computed on
+the full, unrarefied reads), and **iNEXT** sample-completeness (SC) and estimated
+richness (qD) at each sweep depth, at both ASV and family rank, for both primer
+sets. The key asymmetry to keep in mind: *undersampling inflates apparent
+between-individual dissimilarity*, so any claim resting on high dissimilarity or
+turnover (Jaccard, ASV turnover) must be read against this floor.
+
+```{r coverage, include=FALSE}
+cov_rows <- list()
+for (ps_name in names(raw)) {
+  ps <- raw[[ps_name]]
+  mat <- as(otu_table(ps), "matrix"); if (!taxa_are_rows(ps)) mat <- t(mat)
+  abund_list <- lapply(seq_len(ncol(mat)), function(j) { v <- mat[, j]; v[v > 0] })
+  names(abund_list) <- colnames(mat)
+  goods <- vapply(abund_list, goods_coverage, numeric(1))
+  inx <- tryCatch(
+    iNEXT::estimateD(abund_list, q = 0, datatype = "abundance",
+                     base = "size", level = as.numeric(SWEEP_DEPTHS), nboot = 0),
+    error = function(e) { rr_log(sprintf("  iNEXT ASV failed: %s", e$message)); NULL })
+  for (d in SWEEP_DEPTHS) {
+    sc <- NA_real_; qd <- NA_real_
+    if (!is.null(inx) && "m" %in% names(inx)) {
+      sub <- inx[inx$m == d, , drop = FALSE]
+      if (nrow(sub)) { sc <- median(sub$SC, na.rm = TRUE); qd <- median(sub$qD, na.rm = TRUE) }
+    }
+    cov_rows[[paste(ps_name, d, "asv")]] <- data.frame(
+      primerset = ps_name, rank = "ASV", depth = d,
+      median_goods = round(median(goods, na.rm = TRUE), 4),
+      median_iNEXT_SC = round(sc, 4),
+      median_richness_at_depth = round(qd, 1))
+  }
+  rr_log(sprintf("%s ASV: median Good's coverage (full reads) = %.4f",
+                 ps_name, median(goods, na.rm = TRUE)))
+  # family rank coverage
+  psf <- family_glom(ps)
+  matf <- as(otu_table(psf), "matrix"); if (!taxa_are_rows(psf)) matf <- t(matf)
+  fam_list <- lapply(seq_len(ncol(matf)), function(j) { v <- matf[, j]; v[v > 0] })
+  goodsf <- vapply(fam_list, goods_coverage, numeric(1))
+  for (d in SWEEP_DEPTHS) {
+    cov_rows[[paste(ps_name, d, "family")]] <- data.frame(
+      primerset = ps_name, rank = "Family", depth = d,
+      median_goods = round(median(goodsf, na.rm = TRUE), 4),
+      median_iNEXT_SC = NA_real_, median_richness_at_depth = NA_real_)
+  }
+  rr_log(sprintf("%s Family: median Good's coverage = %.4f",
+                 ps_name, median(goodsf, na.rm = TRUE)))
+}
+cov_tab <- do.call(rbind, cov_rows)
+write_table(cov_tab, STAGE, "coverage_diagnostics.csv")
+tag_finding(STAGE, "1.3-coverage", "verified-by-execution",
+            "Good's + iNEXT coverage written to coverage_diagnostics.csv (ASV & family, both primer sets, 3 depths).")
+```
+
+```{r coverage-show, echo=FALSE}
+knitr::kable(cov_tab, row.names = FALSE,
+             caption = "Good's coverage and iNEXT sample-completeness (SC) / richness (qD) at each sweep depth.")
+```
+
+## 1.4 Which conclusions each depth can support
+
+Different estimands have different depth requirements. This table is an
+interpretation guide, built from the diagnostics above: abundance-weighted
+dissimilarity (Bray–Curtis) saturates early and is robust at modest depth,
+whereas presence/absence dissimilarity (Jaccard) and ASV turnover weight a
+singleton equally with a dominant taxon and **cannot be fixed by any single
+depth** — they require the abundance filtering carried out in Stage 2.
+
+```{r estimand, echo=FALSE}
+estimand_tab <- data.frame(
+  estimand = c("Bray-Curtis (abundance-weighted)", "Dominant prey / family composition",
+               "Richness / Shannon", "Jaccard / ASV turnover"),
+  depth_sensitivity = c("saturates early", "abundant end", "rare tail",
+                        "singleton-weighted"),
+  consequence = c("robust at modest depth", "robust",
+                  "coverage-limited -- caveat", "needs abundance filtering (Stage 2)"))
+write_table(estimand_tab, STAGE, "estimand_by_depth.csv")
+knitr::kable(estimand_tab, row.names = FALSE,
+             caption = "Estimand x depth interpretation guide.")
+```
+
+## 1.5 Headline waveform R² across depths
+
+The manuscript's defense is **stability across the sweep** plus the retention
+counts above — *not* a claimed optimum. We fit the headline marginal PERMANOVA
+(`diet ~ waveform + region + sex + body size + parasitism`, family grain,
+Bray–Curtis on proportions) at all three depths, in both primer sets, and report
+the waveform R², F, and p at each. If the headline moves materially across the
+sweep, **that movement is the result** — no single depth is selected.
+
+```{r headline, include=FALSE}
+headline_rows <- list()
+for (d in SWEEP_DEPTHS) {
+  for (ps_n in 1:2) {
+    ps_name <- paste0("PS", ps_n)
+    psr <- rarefy_to(raw[[ps_name]], d)
+    psm <- pk_core_model_ps(psr, grain = "family")
+    if (nsamples(psm) < 10 || ntaxa(psm) < 2) next
+    dmat <- diet_dist(psm, "bray")
+    md <- meta_df(psm)
+    at <- tryCatch(
+      marginal_adonis(dmat, md,
+        "Waveform_Type + region2 + Sex + body_size + Parasite",
+        nperm = NPERM, seed = RERUN_SEED),
+      error = function(e) { rr_log(sprintf("  adonis failed %s d=%d: %s",
+                                           ps_name, d, e$message)); NULL })
+    if (is.null(at)) next
+    wf <- at[at$term == "Waveform_Type", ]
+    headline_rows[[paste(ps_name, d)]] <- data.frame(
+      primerset = ps_name, depth = d, n = nsamples(psm),
+      waveform_R2 = round(wf$R2, 4), waveform_F = round(wf$F, 3),
+      waveform_p = wf$`Pr(>F)`)
+    rr_log(sprintf("%s depth %d: waveform R2=%.4f F=%.2f p=%.3f (n=%d)",
+                   ps_name, d, wf$R2, wf$F, wf$`Pr(>F)`, nsamples(psm)))
+  }
+}
+headline_tab <- do.call(rbind, headline_rows)
+write_table(headline_tab, STAGE, "headline_R2_by_depth.csv")
+r2_range <- range(headline_tab$waveform_R2)
+tag_finding(STAGE, "1.5-depth-stability", "verified-by-execution",
+            sprintf("Headline waveform R2 range across depths = [%.3f, %.3f]. Reported at all depths; no depth selected.",
+                    r2_range[1], r2_range[2]))
+```
+
+```{r headline-show, echo=FALSE}
+knitr::kable(headline_tab, row.names = FALSE,
+             caption = "Headline waveform effect (family grain, Bray-Curtis) at every sweep depth, both primer sets.")
+```
+
+```{r headline-prose, echo=FALSE, results='asis'}
+cat(sprintf(
+"Across the sweep the waveform R² spans **[%.3f, %.3f]**. This range is reported as the result: the headline is presented at all three depths, and no depth is selected after the fact (Rule 1). Read together with Stage 1.2 — where PS1 depth is confounded with region — this is why the middle depth (%d, the pipeline default) is used downstream: it is defensible on retention and coverage grounds, and moving *higher* would bias the contrast rather than protect it.\n",
+r2_range[1], r2_range[2], ANALYSIS_DEPTH))
+```
+
+```{r close, include=FALSE}
+write_session_info(STAGE)
+close_log()
+```
+
+## What this stage cannot show
+
+This stage characterizes *sensitivity to depth*; it does not resolve the
+positivity violation that governs the whole study. Waveform is nested within
+creek by the sampling design, so no rarefaction depth — high or low — can turn a
+between-creek contrast into a within-environment one. Depth stability makes the
+*descriptive* headline credible; it says nothing about causation. The direct
+tests (Stages 6 and 8, separate documents) remain the arbiters.

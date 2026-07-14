@@ -101,38 +101,63 @@ Rmds consume. Run locally (MATLAB), not on the HPCC.
 
 ## Step 07: Analysis
 
-`code/07_Analysis/` is a single flat directory: diagnostics (`01`–`05`) followed
-by ecological analyses (`06`–`12`), plus shared R helpers. (Previously split into
-nested `01_Diagnostics/` and `02_Analysis/` subdirectories.)
+**2026 audit migration:** the audit rerun of `analysis_plan_v2.md` (formerly
+`diet_eod_rerun/`, kept READ-ONLY as reference) was lifted into the manuscript
+pipeline. Rarefaction now happens **in R** at a fixed seed (`RERUN_SEED=20260711`,
+depth 3000) from the non-rarefied `..._NO_HOST.qza` — the upstream `.rarefied.qza`
+is no longer consumed. The ecological Rmds are **renumbered to argument order**
+(the order `analysis_plan_v2` runs, not the order they were written), diagnostics
+moved to `diagnostics/`, and analyses the audit invalidated moved to `exploratory/`
+(code survives, **no manuscript claim**). **Run the metadata preflight once before
+knitting anything:** `Rscript code/07_Analysis/_reconcile_metadata.R` (writes
+`output_data/07_Analysis/canonical_metadata.tsv`).
 
-Diagnostics (01–05) are **self-contained knittable HTML reports** — they do NOT
-source `core_setup.R`; each loads its own packages and reads pipeline outputs
-directly. Knitting drops the HTML in `output_data/07_Analysis/` and writes CSV
-tables + PDF figures under `output_data/07_Analysis/<name>/{tables,figures}/`:
-- `01_sample_counts.Rmd` — sample counts / read totals per filtering stage (reads QIIME2 tables via qiime2R; no h5py)
-- `02_assignment_diagnostics.Rmd` — taxonomic assignment diagnostics (PS1 vs PS2)
-- `03_filtering_loss_analysis.Rmd` — reads lost at each filtering step; still writes `removed_asvs_full_list.csv`, consumed by the BLAST prep
-- `04_local_barcode_contribution.Rmd` — Schmidt-lab local barcode contribution
-- `05_analyze_blast_results.Rmd` — analysis of BLAST-vs-nt results for unassigned ASVs
+**Shared infrastructure** (sourced via `core_setup.R`, which sources the other two):
+- `core_setup.R` — loads QIIME2 data, builds rarefied+flat phyloseq subsets,
+  enforces **HARD GATE 0.4** (objects must be flat at 3000), sets global options.
+- `gut_analysis_2026_helpers.R` — data-loading + analysis helpers (SIMPER drill-downs,
+  alpha tests, phylogeny/Balé matching, electivity math).
+- `_models.R` — ported audit infra: constants, logging/audit harness (`stage_dir`/
+  `write_table`/`tag_finding`), in-R object builders (`build_ps_raw`/`rarefy_to`/
+  `family_glom`/`track_A_filter`), proportion/PA distances (`diet_dist`), marginal
+  PERMANOVA, betadisper, and the creek-level `exact_site_perm_test`.
+- `_reconcile_metadata.R` — Stage 0.5 preflight (canonical metadata + region2).
+- `_availability_null.R` — the two-sided passive-sampling null (§5B fix).
 
-The BLAST **search** is inherently HPCC and stays as scripts —
-`05_blast_unassigned_asvs.sh` (Singularity/QIIME2 export), `..._parallel_submit.sh`
-/ `..._run_all.sh` (sbatch), `..._submit.sb` / `..._array.sb` (SLURM + NCBI nt).
-They generate the `ps{1,2}_blast_summary.tsv` inputs that `05_analyze_blast_results.Rmd`
-reads; that Rmd only knits after the cluster step. See `05_BLAST_Unassigned_README.md`.
+**Ecological analyses, in argument order** (source only `core_setup.R`; knit
+`output: html_document`; adopt the `write_table`/`tag_finding` harness under
+`output_data/07_Analysis/<name>/`):
+- `00_metadata_summary.Rmd` — sample metadata summary (self-contained; Word)
+- `01_rarefaction_sweep.Rmd` — depth sweep (1500/3000/6000), **dropout-by-axis** (PS1 depth confounded with region), Good's/iNEXT coverage
+- `02_tracks.Rmd` — two-track (ASV-floored / family) headline table, both primer sets
+- `03_community_baseline.Rmd` — Balé multi-species site (waveform nested in species)
+- `04_population_contrast.Rmd` — PK BP-vs-TP marginal PERMANOVA + **creek-level exact ceiling**
+- `05_noise_floor.Rmd` — same-fish self-comparison sequencing-noise floor
+- `06_eod_within_creek.Rmd` — **DIRECT TEST 1**: within-creek EOD→diet dbRDA (restricted perms)
+- `07_spatial.Rmd` — geography rival: `adespatial::dbmem`-conditioned dbRDA + nearest-neighbor geometry
+- `08_enrichment.Rmd` — **DIRECT TEST 2**: cross-region enrichment reproducibility (two pre-specified floors; DESeq2 poscounts)
+- `09_genetics.Rmd` — population-history rival (genetic distances absent → report & stop)
+- `10_availability.Rmd` — menu-precision gate, **two-sided passive-sampling null (§5B) + Chironomidae-excluded rerun**, cross-site Chesson α; SIMPER + site-random `lmer` (on Chesson α)
 
-Ecological analyses (Rmd + shared R helpers):
-- `core_setup.R` — shared infrastructure: loads QIIME2 data (qiime2R), builds
-  phyloseq subsets, sets global options; sourced by every analysis Rmd
-- `gut_analysis_2026_helpers.R` — data-loading and analysis helper functions
-- `06_metadata_summary.Rmd` — sample metadata summary
-- `07_bale_creek_comprehensive_analysis.Rmd` — Bale Creek community dietary variation
-- `08_pk_dietary_variation_complete.Rmd` — *P. kingsleyae* geographic/individual diet variation
-- `09_pk_full_permanova_model.Rmd` — comprehensive PERMANOVA on diet composition
-- `10_pk_simper_selectivity.Rmd` — SIMPER and prey selectivity analyses
-- `11_pk_spatial_dbmem_control.Rmd` — dbMEM spatial control for the waveform–diet effect
-- `12_eod_waveform_pca.Rmd` — PCA of EOD waveform shape (from step-00 `measurement_data.csv`)
-  and the confirmatory diet–EOD dbRDA (family-level Bray/Jaccard, site/size/sex conditioned)
+**`diagnostics/`** — self-contained knittable HTML QC reports (write to
+`output_data/07_Analysis/<name>/{tables,figures}/`): `01_sample_counts.Rmd` (depth
+3000), `02_assignment_diagnostics.Rmd`, `03_filtering_loss_analysis.Rmd` (writes
+`removed_asvs_full_list.csv`), `04_local_barcode_contribution.Rmd`.
+
+**BLAST block** (kept in root as a self-contained HPCC unit — not renamed):
+`05_analyze_blast_results.Rmd` + `05_blast_unassigned_asvs.sh` /
+`..._parallel_submit.sh` / `..._run_all.sh` / `..._submit.sb` / `..._array.sb`
+(SLURM + NCBI nt), producing the `ps{1,2}_blast_summary.tsv` the Rmd reads. See
+`05_BLAST_Unassigned_README.md`.
+
+**`exploratory/`** — RETIRE items (code kept, **no manuscript claim**, banner + not
+knitted): `varpart_bale.R`, `varpart_pk.R` (balanced-design orthogonality, not
+deconfounding), `09_within_region_creek_contrast.R` (aliased with creek by
+construction), `fair_baseline_reconciliation.R` (post-hoc forking path).
+
+**`diet_eod_rerun/`** — the frozen audit rerun, kept READ-ONLY as the reference
+implementation (carries its own documented defects; the §5B fixes live in
+`10_availability.Rmd`, not here).
 
 ## Step 09: Parasite Identification
 

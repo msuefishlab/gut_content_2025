@@ -1,0 +1,267 @@
+---
+title: "Stage 5 — The Noise Floor: How Similar Are These Fish, Really?"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 4.5, dpi = 300)
+
+# Development toggle. The noise-floor and within-creek computations below contain
+# no permutation loops, so DEV changes nothing about the scientific result; it is
+# carried only for harness consistency with the heavier analysis stages. Keep
+# FALSE for the manuscript render.
+DEV <- FALSE
+
+# Root + object-layer API (loads ps1/ps2, phyloseq/vegan/dplyr, build_ps_raw(),
+# rarefy_to(), rr_objects(), track_A_filter(), family_glom(), diet_dist(),
+# meta_df(), subset_pk_core(), the logging/table/finding harness, and the fixed
+# constants RERUN_SEED / ANALYSIS_DEPTH).
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+suppressPackageStartupMessages({library(phyloseq); library(vegan); library(dplyr)})
+
+STAGE <- "05_noise_floor"
+open_log(STAGE)
+set.seed(RERUN_SEED)
+depth <- ANALYSIS_DEPTH
+meta  <- load_canonical_meta()
+rr_log(sprintf("seed=%d ; depth=%d ; self-comparison requires >= 2*depth reads",
+               RERUN_SEED, depth))
+```
+
+# Overview
+
+**This stage determines whether the Stage 6 null is a result or a shrug. It is
+the hinge of the entire rule-out.**
+
+Everything downstream of here rests on a single number that this document
+measures directly: the dissimilarity of a fish's gut community *with itself*.
+Not with another fish — with itself, re-sequenced. That number is the **noise
+floor**, and no dissimilarity smaller than it can be read as biology.
+
+## What this stage is, and what it is not
+
+The noise floor answers a **methodological** question — *how precisely did we
+measure each fish?* — not the biological question of *how individual are these
+fish?* Those two questions are easy to conflate and must be kept apart:
+
+- The **biological individuality** question (extreme dietary specialization, ASV
+  turnover between individuals) is addressed elsewhere by the community-baseline
+  and dispersion analyses. Those describe real between-fish structure.
+- The **noise floor** here asks only whether the *apparent* individuality is
+  inflated by undersampling. If each gut is sequenced to a depth that captures
+  only part of its prey diversity, then two fish will *appear* to share few taxa
+  simply because each was sampled stochastically from its own rare tail.
+  **Undersampling inflates apparent between-individual dissimilarity.**
+
+Both readings are kept in the manuscript; neither replaces the other. This
+document calibrates the first so the second can be believed.
+
+## The asymmetry that makes this a framing question, not an effect question
+
+**Sequencing noise is waveform-random.** The stochastic subsampling that drives
+the floor knows nothing about a fish's EOD; it draws reads at random from every
+fish identically. Therefore it **cannot manufacture a BP/TP difference**. It can
+only inflate the *general* level of between-fish dissimilarity against which any
+BP/TP signal must be detected.
+
+So this stage threatens the **framing** — *how individual are these fish?* — and
+**not the effect** — *does waveform predict diet?* If much of the apparent
+individuality is noise, then Stage 6's null becomes *well-powered* (the signal it
+hunts no longer has to fight through variation that was never real); it does not
+become a positive result, and it cannot fabricate one. That distinction is load-
+bearing and is preserved throughout.
+
+---
+
+# 5.1 The problem
+
+Between-individual diet dissimilarity in gut-content metabarcoding is typically
+very high — often near the theoretical maximum — and is usually reported as
+"high individual dietary specialization." But some of it is not biology at all.
+If each fish's gut is sequenced to a depth that captures only part of its prey
+diversity, two fish will *appear* to share few taxa simply because each was
+sampled stochastically from its own rare tail.
+
+This matters enormously for Stage 6: a test looking for a subtle EOD-related
+signal has to detect it against between-individual variation. If that variation
+is genuinely enormous, a null result may just mean the test was underpowered. If
+much of the variation is sequencing noise, then removing it makes the null
+meaningful.
+
+# 5.2 The self-comparison floor (measured directly)
+
+**The single most informative measurement in this rerun.**
+
+Take the **pre-rarefaction, host-filtered** per-fish feature table (via
+`build_ps_raw()`, the non-rarefied object). For each fish with at least
+`2 × depth` reads, draw **two independent read subsamples from that same fish**
+at the analysis depth and compute their dissimilarity. This is the dissimilarity
+of a fish with **itself**: attributable to sequencing stochasticity alone, with
+zero biological contribution. It is the floor below which no dissimilarity
+measurement can be interpreted as biology.
+
+We report the median and interquartile spread, for Bray–Curtis and Jaccard, at
+ASV and family rank, for both primer sets.
+
+```{r floor-5-2}
+floor_rows <- list()
+for (ps_n in 1:2) {
+  ps_name <- paste0("PS", ps_n)
+  ps  <- build_ps_raw(ps_n, meta)                     # NON-rarefied, host-filtered
+  cts <- as(otu_table(ps), "matrix"); if (!taxa_are_rows(ps)) cts <- t(cts)
+  fam <- clean_family_name(as.character(tax_table(ps)[, "Family"]))   # per ASV
+  tot <- colSums(cts)
+  elig <- which(tot >= 2 * depth)
+  rr_log(sprintf("%s: %d / %d fish eligible for self-comparison (>= %d reads)",
+                 ps_name, length(elig), ncol(cts), 2 * depth))
+
+  per_fish <- lapply(elig, function(j) {
+    cvec <- cts[, j]
+    # two INDEPENDENT subsamples of reads drawn from the SAME fish
+    s1 <- as.numeric(rrarefy(cvec, depth))
+    s2 <- as.numeric(rrarefy(cvec, depth))
+    bc_asv <- as.numeric(vegdist(rbind(s1, s2), "bray"))
+    jc_asv <- as.numeric(vegdist(rbind(s1 > 0, s2 > 0), "jaccard", binary = TRUE))
+    okf <- !is.na(fam)
+    f1 <- tapply(s1[okf], fam[okf], sum); f2 <- tapply(s2[okf], fam[okf], sum)
+    allf <- union(names(f1), names(f2))
+    f1v <- ifelse(is.na(f1[allf]), 0, f1[allf]); f2v <- ifelse(is.na(f2[allf]), 0, f2[allf])
+    bc_fam <- as.numeric(vegdist(rbind(f1v, f2v), "bray"))
+    jc_fam <- as.numeric(vegdist(rbind(f1v > 0, f2v > 0), "jaccard", binary = TRUE))
+    c(bc_asv = bc_asv, jc_asv = jc_asv, bc_fam = bc_fam, jc_fam = jc_fam)
+  })
+  M <- do.call(rbind, per_fish)
+  qtab <- data.frame(
+    primerset = ps_name,
+    metric = c("Bray-Curtis", "Jaccard", "Bray-Curtis", "Jaccard"),
+    rank   = c("ASV", "ASV", "Family", "Family"),
+    median = round(apply(M[, c("bc_asv", "jc_asv", "bc_fam", "jc_fam")], 2, median), 4),
+    q25    = round(apply(M[, c("bc_asv", "jc_asv", "bc_fam", "jc_fam")], 2, quantile, .25), 4),
+    q75    = round(apply(M[, c("bc_asv", "jc_asv", "bc_fam", "jc_fam")], 2, quantile, .75), 4),
+    n_fish = nrow(M))
+  rownames(qtab) <- NULL
+  floor_rows[[ps_name]] <- qtab
+  rr_log(sprintf("%s self-comparison floor (median): BC_ASV=%.3f JC_ASV=%.3f BC_fam=%.3f JC_fam=%.3f",
+                 ps_name, qtab$median[1], qtab$median[2], qtab$median[3], qtab$median[4]))
+}
+floor_tab <- do.call(rbind, floor_rows)
+write_table(floor_tab, STAGE, "self_comparison_floor.csv")
+knitr::kable(floor_tab, caption = "Self-comparison (same-fish) dissimilarity floor: median and IQR across eligible fish, by metric, rank, and primer set.")
+```
+
+The medians above are the *noise floor*. Because they are computed from a fish
+compared to itself, they carry **zero** biological signal by construction. The
+family-rank floor is lower than the ASV-rank floor for the same reason coverage
+is higher at coarser grain: fewer, more-abundant categories are re-sampled far
+more reproducibly than the long tail of individual ASVs.
+
+# 5.3 Within-creek between-individual dissimilarity (above the floor)
+
+To read the floor, we need the quantity it calibrates: how dissimilar are
+*different* fish *within the same creek*, after the Stage-2 abundance filter?
+Holding creek fixed removes the between-site confound, so any residual
+dissimilarity is between-individual variation at a single locality. We compute
+it at both grains (Track A abundance-filtered ASVs; Track B family glom) and both
+metrics, on proportions / presence–absence, for the *P. kingsleyae* core creeks.
+
+```{r within-creek-5-3}
+obj <- rr_objects(depth, meta)
+real_rows <- list()
+for (ps_n in 1:2) {
+  ps_name <- paste0("PS", ps_n)
+  psr <- obj$rare[[paste0("ps", ps_n)]]
+  for (grain in c("asv", "family")) {
+    psm <- subset_pk_core(psr)
+    psm <- if (grain == "asv") track_A_filter(psm) else family_glom(psm)
+    sd  <- meta_df(psm)
+    for (metric in c("bray", "jaccard")) {
+      D <- as.matrix(diet_dist(psm, metric))
+      # mean within-creek between-fish dissimilarity, then median over creeks
+      wc <- sapply(unique(sd$creek), function(ck) {
+        idx <- which(sd$creek == ck)
+        if (length(idx) < 2) return(NA)
+        mean(D[idx, idx][upper.tri(D[idx, idx])])
+      })
+      real_rows[[paste(ps_name, grain, metric)]] <- data.frame(
+        primerset = ps_name, rank = ifelse(grain == "asv", "ASV", "Family"),
+        metric = ifelse(metric == "bray", "Bray-Curtis", "Jaccard"),
+        within_creek_median = round(median(wc, na.rm = TRUE), 4))
+    }
+  }
+}
+real_tab <- do.call(rbind, real_rows)
+write_table(real_tab, STAGE, "within_creek_dissimilarity.csv")
+knitr::kable(real_tab, caption = "Within-creek between-individual dissimilarity (median across P. kingsleyae core creeks), by metric, rank, and primer set.")
+```
+
+# 5.4 The powered-null decision: floor vs. real
+
+The comparison below places the self-comparison floor (5.2) beside the within-
+creek between-individual dissimilarity (5.3). `headroom` is how far real
+dissimilarity sits above the floor; `ratio` is the same as a multiple of the
+floor.
+
+```{r decision-5-4}
+cmp <- merge(
+  floor_tab[, c("primerset", "metric", "rank", "median")],
+  real_tab, by = c("primerset", "rank", "metric"))
+cmp$headroom <- round(cmp$within_creek_median - cmp$median, 4)
+cmp$ratio    <- round(cmp$within_creek_median / cmp$median, 2)
+cmp <- cmp[order(cmp$primerset, cmp$rank, cmp$metric),
+           c("primerset", "rank", "metric", "median", "within_creek_median",
+             "headroom", "ratio")]
+rr_print(cmp)
+write_table(cmp, STAGE, "floor_vs_real.csv")
+
+powered <- all(cmp$within_creek_median > cmp$median + 0.05, na.rm = TRUE)
+tag_finding(STAGE, "5.4-null-power", "verified-by-execution",
+            sprintf(paste("Within-creek between-fish dissimilarity exceeds the",
+                          "self-comparison floor in all cells: %s. If TRUE,",
+                          "Stage 6's null is well-powered; if the gap is small,",
+                          "the null is 'consistent with zero, not decisive'."),
+                    powered))
+tag_finding(STAGE, "5.2-floor", "verified-by-execution",
+            "Self-comparison (same-fish) dissimilarity floor measured; see self_comparison_floor.csv. Sequencing noise is waveform-random: it threatens the framing, not the effect.")
+knitr::kable(cmp, caption = "Floor vs. within-creek dissimilarity. headroom = real - floor; ratio = real / floor.")
+```
+
+## How to read it
+
+- **If within-creek dissimilarity sits well clear of the floor** (all cells with
+  meaningful headroom, `powered = TRUE`), then the between-individual signal is
+  real structure, not sampling noise, and **Stage 6's null is well-powered**: the
+  EOD signal it hunts no longer has to fight through variation that was never
+  real. Any "extreme dietary individuality" language should still be tempered by
+  the size of the floor, but the null it produces can bear weight.
+- **If dissimilarity collapses onto the floor**, then much of the apparent
+  individuality is sequencing noise — fish are *more alike than the raw numbers
+  suggest* — and Stage 6's null must be reported as *"consistent with zero, but
+  not decisive."* It cannot bear a rule-out.
+
+Either way, note the asymmetry once more: the floor is **waveform-random** and so
+speaks only to the *framing* (how individual these fish are), never to the
+*effect* (whether waveform predicts diet). It calibrates the precision of the
+measurement; it does not and cannot create or erase a BP/TP contrast.
+
+```{r close}
+write_session_info(STAGE)
+close_log()
+```
+
+---
+
+*Stage 5 complete. Tables and findings written under
+`output_data/07_Analysis/05_noise_floor/`.*

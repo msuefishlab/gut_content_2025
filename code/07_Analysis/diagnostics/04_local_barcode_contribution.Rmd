@@ -627,6 +627,13 @@ This section highlights where local barcodes filled genuine database gaps: famil
 detected *only* through local references (no COInr coverage), and families where
 local barcodes supplied more than 50% of the assigned reads.
 
+> **Caveat — read before citing any local-only claim.** The "sole-coverage" and
+> "local-dominant" families below are only trustworthy if the underlying local
+> barcodes are not themselves contaminated. **Caenidae** (a dominant menu prey
+> reported as covered only by local barcodes) is the specific case at risk. See
+> Section 6 (*Reference-database contamination audit*), which gates the Caenidae
+> sole-coverage claim on an all-vs-all near-identity scan of the local library.
+
 ```{r gap-display}
 if (nrow(local_only) > 0) {
   local_only %>%
@@ -668,10 +675,145 @@ cross_primer %>%
 print(p4)
 ```
 
+# 6. Reference-database contamination audit
+
+Near-identical COI sequences (>=99% identity over the full ~658 bp Leray region)
+that carry taxonomy labels spanning **multiple insect orders** — or, worse,
+different phyla — cannot be genuine biological signal. They are the fingerprint of
+cross-contamination during barcode generation (well-to-well bleed, index hopping,
+or vial mislabelling), and every taxonomic assignment that leans on a contaminated
+barcode is corrupted. Because the local Schmidt-lab library is the *sole* reference
+for several menu families (Section 4), the sole-coverage claim for **Caenidae** must
+be gated on this audit before it can be reported.
+
+**Scan.** The 429 local barcodes (`allschmidt429.fasta`) were compared all-vs-all
+(`blastn`, >=99% identity, >=90% length), and near-identical pairs were assembled
+into connected-component clusters. Each barcode's order/family was taken from the
+verified custom lineage table (`custom_lineages_verified.tsv`). A cluster is a
+**contamination cluster** if its members span >=2 orders. The scan is produced by
+`output_data/07_Analysis/refdb_contamination/run_scan.R` (run outside the knit — it
+needs `blastn`), which writes the tables loaded below. This chunk does **not** run
+BLAST; it loads the pre-computed audit outputs so the report stays knittable.
+
+```{r contamination-audit, include=FALSE}
+audit_dir <- file.path(root, "output_data/07_Analysis/refdb_contamination")
+audit_files <- list(
+  verdict = file.path(audit_dir, "verdict.tsv"),
+  contam  = file.path(audit_dir, "contamination_clusters.tsv"),
+  caen    = file.path(audit_dir, "caenidae_barcode_classification.tsv")
+)
+audit_available <- all(file.exists(unlist(audit_files)))
+
+if (audit_available) {
+  verdict_tbl <- read_tsv(audit_files$verdict,
+                          col_names = c("key", "value"),
+                          show_col_types = FALSE)
+  vget <- function(k) verdict_tbl$value[verdict_tbl$key == k][1]
+
+  contam_clusters <- read_tsv(audit_files$contam, show_col_types = FALSE)
+  caen_class      <- read_tsv(audit_files$caen,  show_col_types = FALSE)
+
+  caen_counts <- caen_class %>% count(classification)
+  n_caen_total <- nrow(caen_class)
+  n_caen_cross <- sum(caen_class$classification == "cross_order_contaminated")
+  n_caen_within <- sum(caen_class$classification == "within_order_mixed")
+  n_caen_clean <- sum(caen_class$classification == "clean")
+
+  caen_in_contam <- as.logical(vget("caenidae_in_contamination_cluster"))
+  caen_verdict   <- vget("caenidae_verdict")
+
+  # Gating decision for the sole-coverage claim
+  caen_claim_status <- dplyr::case_when(
+    n_caen_cross > 0 & n_caen_clean > 0 ~ "GATED_RECOVERABLE",
+    n_caen_cross > 0                     ~ "GATED_BLOCKED",
+    TRUE                                 ~ "CLEARED"
+  )
+}
+```
+
+```{r contamination-audit-report, results='asis'}
+if (!audit_available) {
+  cat("## AUDIT PENDING — inputs not reachable from this branch\n\n")
+  cat("The contamination-scan outputs were not found under\n",
+      "`output_data/07_Analysis/refdb_contamination/`.\n\n",
+      "A human must run `run_scan.R` in that directory (requires a local ",
+      "`blastn`; do **not** use Singularity, which fails locally) against ",
+      "`output_data/04_Reference_Database/allschmidt429.fasta`. Until then the ",
+      "**Caenidae sole-coverage claim cannot be made** — it is neither cleared ",
+      "nor refuted here.\n", sep = "")
+} else {
+  cat(sprintf(
+    paste0("The library holds **%s** local barcodes. At >=%s%% identity the scan ",
+           "found **%s** near-identical off-diagonal pairs, of which **%s** span ",
+           "two or more different **orders**. These collapse into **%s** ",
+           "contamination clusters.\n\n"),
+    vget("n_barcodes"), vget("nearid_threshold"), vget("n_nearid_pairs"),
+    vget("n_cross_order_pairs"), vget("n_contamination_clusters")))
+}
+```
+
+```{r contamination-clusters-table}
+if (audit_available) {
+  contam_clusters %>%
+    select(cluster, n_members, n_orders, min_pident, max_pident,
+           orders_spanned, has_caenidae) %>%
+    knitr::kable(
+      caption = paste0("Contamination clusters: near-identical local barcodes ",
+                       "(>=99% identity) whose labels span >=2 insect orders. ",
+                       "`has_caenidae` flags clusters that include a barcode ",
+                       "labelled Caenidae."))
+}
+```
+
+```{r caenidae-gate, results='asis'}
+if (audit_available) {
+  cat("## Caenidae sole-coverage: gating verdict\n\n")
+  cat(sprintf(
+    paste0("Of the **%d** barcodes labelled *Caenidae*, the scan classifies:\n\n",
+           "- **%d clean** (pure-Caenidae near-identity cluster or unique ",
+           "singleton; not implicated in any cross-order group),\n",
+           "- **%d within-Ephemeroptera mixed** (near-identical to other mayfly ",
+           "families such as Heptageniidae/Leptohyphidae — suspicious but ",
+           "within order),\n",
+           "- **%d cross-order contaminated** (near-identical, at ~99–100%%, to ",
+           "barcodes labelled Diptera/Chironomidae, Coleoptera, Trichoptera, ",
+           "and even Hirudinea — a leech, i.e. a different phylum).\n\n"),
+    n_caen_total, n_caen_clean, n_caen_within, n_caen_cross))
+
+  if (caen_claim_status == "GATED_RECOVERABLE") {
+    cat("> **VERDICT — CLAIM GATED (recoverable).** The Caenidae local barcodes ",
+        "are **partially contaminated**: ", n_caen_cross, " of ", n_caen_total,
+        " sit inside a cross-order/cross-phylum near-identity cluster ",
+        "(principally the dominant cluster in the table above, which fuses ",
+        "Caenidae with Chironomidae, Coleoptera, Trichoptera and a leech ",
+        "(Annelida) at ~99–100% identity). ",
+        "Any ASV assigned *Caenidae* via one of these barcodes could equally be ",
+        "one of those other taxa, so the **sole-coverage claim cannot be made as ",
+        "written**. However, a clean core of ", n_caen_clean, " Caenidae barcodes ",
+        "(anchored by a 37-member pure-Caenidae cluster) survives untouched, so ",
+        "the claim is **recoverable**: it may be reinstated only after the ",
+        "cross-order-contaminated barcodes (listed in ",
+        "`caenidae_barcode_classification.tsv`) are removed or re-generated, and ",
+        "the ASVs are re-assigned against the cleaned library.\n", sep = "")
+  } else if (caen_claim_status == "GATED_BLOCKED") {
+    cat("> **VERDICT — CLAIM BLOCKED.** All/most Caenidae barcodes fall in ",
+        "cross-order contamination clusters with no clean core remaining. The ",
+        "Caenidae sole-coverage claim **must not be made** until the barcodes ",
+        "are re-generated.\n", sep = "")
+  } else {
+    cat("> **VERDICT — CLAIM CLEARED.** No Caenidae barcode participates in a ",
+        "cross-order near-identity cluster; the local Caenidae barcodes cleanly ",
+        "cover Caenidae and the sole-coverage claim is supported by this audit.\n",
+        sep = "")
+  }
+}
+```
+
 # Methods
 
 - **Search algorithm:** VSEARCH (identity threshold 95%, coverage threshold 94%)
 - **Reference database:** COInr Metazoa + 429 Schmidt-lab barcodes (Leray-trimmed)
 - **Source classification:** references ending in `_all.fa` = Local; all others = COInr
 - **Statistical tests:** chi-square for overall contribution and taxonomic resolution (significance threshold p < 0.05)
-- **Software:** QIIME2 (metabarcoding pipeline); R (tidyverse, qiime2R, scales)
+- **Contamination audit (Section 6):** all-vs-all `blastn` of the 429 local barcodes (>=99% identity, >=90% length), connected-component clustering, orders from `custom_lineages_verified.tsv`; a cluster spanning >=2 orders is flagged as contamination. Scan script: `output_data/07_Analysis/refdb_contamination/run_scan.R` (run outside the knit; requires local `blastn`, not Singularity). This report loads its pre-computed tables.
+- **Software:** QIIME2 (metabarcoding pipeline); R (tidyverse, qiime2R, scales, igraph); NCBI BLAST+ (`blastn`, contamination audit)

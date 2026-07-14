@@ -35,6 +35,12 @@ root <- rprojroot::find_root(".git/index")
 # Source helper functions
 source(file.path(root, "code/07_Analysis/gut_analysis_2026_helpers.R"))
 
+# Ported audit-rerun infrastructure: constants, logging/audit harness, deduped
+# vectorized math, fresh object builders (in-R rarefaction), proportion/PA
+# distances, marginal PERMANOVA, betadisper, and the creek-level exact test.
+# Sourced AFTER helpers so its deduped definitions (clean_family_name etc.) win.
+source(file.path(root, "code/07_Analysis/_models.R"))
+
 # ============================================================================
 # COLOR PALETTES (colorblind-friendly)
 # ============================================================================
@@ -105,6 +111,22 @@ cat("\nRarefaction depths:\n")
 cat("  PS1:", unique(sample_sums(ps1)), "\n")
 cat("  PS2:", unique(sample_sums(ps2)), "\n")
 
+# ---- HARD GATE 0.4 (analysis_plan_v2 Stage 0.4) ----------------------------
+# The shared object must be perfectly flat: table(sample_sums()) is a single
+# value. This is safe here because the shared object is rarefied in-R and NOT
+# taxon-filtered (the Track A floor is a per-analysis choice, never a mutation
+# of the shared object). Any method assuming equal library sizes (e.g. DESeq2
+# with sizeFactors = 1) is silently invalid otherwise.
+.gate_ok <- function(ps) length(unique(sample_sums(ps))) == 1L &&
+  unique(sample_sums(ps))[1] == ANALYSIS_DEPTH
+if (!(.gate_ok(ps1) && .gate_ok(ps2))) {
+  stop(sprintf("GATE 0.4 FAILED: objects not flat at depth %d (PS1 sums: %s; PS2 sums: %s)",
+               ANALYSIS_DEPTH,
+               paste(unique(sample_sums(ps1)), collapse = ","),
+               paste(unique(sample_sums(ps2)), collapse = ",")))
+}
+cat("  GATE 0.4 PASSED: both objects flat at", ANALYSIS_DEPTH, "\n")
+
 # Initialize global color palette for consistent family colors across all plots
 cat("\n=== CREATING GLOBAL COLOR PALETTE ===\n")
 GLOBAL_FAMILY_COLORS <- create_global_family_palette(ps1, ps2, min_families = 50)
@@ -142,12 +164,11 @@ meta_all$Species <- clean_species_name(meta_all$Species)
 cat("\n=== CREATING ANALYTICAL SUBSETS ===\n\n")
 
 # LEVEL 1: Balé Creek only (9 species)
+# MIGRATION: subsets are NO LONGER taxon-filtered here. The Track A ASV floor
+# (>=2 samples & >=10 reads) is now a per-analysis modeling choice via
+# track_A_filter(); the shared object stays unfiltered and flat (Stage 2/0.4).
 ps1_bale <- subset_samples(ps1, Locality_Name == "Bale Creek")
 ps2_bale <- subset_samples(ps2, Locality_Name == "Bale Creek")
-
-# Remove rare taxa (present in <2 samples or <10 total reads)
-ps1_bale <- filter_taxa(ps1_bale, function(x) sum(x > 0) >= 2 & sum(x) >= 10, TRUE)
-ps2_bale <- filter_taxa(ps2_bale, function(x) sum(x > 0) >= 2 & sum(x) >= 10, TRUE)
 
 cat("LEVEL 1 - Balé Creek:\n")
 cat("  PS1:", nsamples(ps1_bale), "samples,", ntaxa(ps1_bale), "ASVs\n")
@@ -165,13 +186,9 @@ waveform_counts <- table(sample_data(ps1)$Waveform_Type)
 cat("  BP samples:", waveform_counts["BP"], "\n")
 cat("  TP samples:", waveform_counts["TP"], "\n")
 
-# LEVEL 3 & 4: P. kingsleyae only
+# LEVEL 3 & 4: P. kingsleyae only (unfiltered; apply track_A_filter() per analysis)
 ps1_pk <- subset_samples(ps1, Species == "Paramormyrops kingsleyae")
 ps2_pk <- subset_samples(ps2, Species == "Paramormyrops kingsleyae")
-
-# Remove rare taxa
-ps1_pk <- filter_taxa(ps1_pk, function(x) sum(x > 0) >= 2 & sum(x) >= 10, TRUE)
-ps2_pk <- filter_taxa(ps2_pk, function(x) sum(x > 0) >= 2 & sum(x) >= 10, TRUE)
 
 cat("\nLEVEL 3/4 - P. kingsleyae:\n")
 cat("  PS1:", nsamples(ps1_pk), "samples,", ntaxa(ps1_pk), "ASVs\n")

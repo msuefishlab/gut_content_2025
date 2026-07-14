@@ -29,11 +29,13 @@ equivalent of the old `h5py`/BIOM shell script: it reads the QIIME2 feature
 tables directly with `qiime2R::read_qza()` (each `$data` is a features × samples
 matrix), so no Python / `h5py` is required.
 
-The rarefaction depth is **`r format(5000, big.mark = ",")`** reads — samples
-below that at the NO_HOST stage are dropped by rarefaction (Stage 5).
+The rarefaction depth is **`r format(3000, big.mark = ",")`** reads — samples
+below that at the NO_HOST stage are dropped by rarefaction (Stage 5). (The
+migrated pipeline rarefies in R to this depth at a fixed seed; the upstream
+`.rarefied.qza` shown here is retained for reference but no longer consumed.)
 
 ```{r compute, include=FALSE}
-RAREFY_DEPTH <- 5000
+RAREFY_DEPTH <- 3000
 gen_out <- file.path(root, "output_data/06_Generate_Output")
 
 # Three filtering stages. Only the NO_HOST stage needs the full read
@@ -42,7 +44,7 @@ stages <- tibble::tribble(
   ~Stage,    ~Description,                        ~suffix,                                       ~full_stats,
   "Stage 3", "After taxonomy filter (grouped)",   "_all_p985_table_filtd_grouped.qza",           FALSE,
   "Stage 4", "After host filtering (NO_HOST)",     "_all_p985_table_filtd_NO_HOST.qza",           TRUE,
-  "Stage 5", "After rarefaction to 5000",          "_all_p985_table_filtd_NO_HOST.rarefied.qza",  FALSE
+  "Stage 5", "After rarefaction to 3000",          "_all_p985_table_filtd_NO_HOST.rarefied.qza",  FALSE
 )
 
 stage_counts <- function(primer, stage_row) {
@@ -55,7 +57,7 @@ stage_counts <- function(primer, stage_row) {
     Min_Reads   = NA_real_,
     Median_Reads = NA_real_,
     Max_Reads   = NA_real_,
-    Samples_Below_5000 = NA_integer_
+    Samples_Below_Depth = NA_integer_
   )
   if (!file.exists(qza)) {
     base$Description <- paste0(stage_row$Description, " (file not found)")
@@ -68,7 +70,7 @@ stage_counts <- function(primer, stage_row) {
     base$Min_Reads    <- min(per_sample)
     base$Median_Reads <- median(per_sample)
     base$Max_Reads    <- max(per_sample)
-    base$Samples_Below_5000 <- sum(per_sample < RAREFY_DEPTH)
+    base$Samples_Below_Depth <- sum(per_sample < RAREFY_DEPTH)
   }
   base
 }
@@ -87,19 +89,19 @@ knitr::kable(
   sample_counts,
   digits = 0,
   col.names = c("Primer set", "Stage", "Description", "N samples",
-                "Min reads", "Median reads", "Max reads", "Samples < 5000"),
-  caption = "Samples surviving each filtering stage. Read statistics are shown for the NO_HOST stage; 'Samples < 5000' are lost to rarefaction."
+                "Min reads", "Median reads", "Max reads", "Samples < 3000"),
+  caption = "Samples surviving each filtering stage. Read statistics are shown for the NO_HOST stage; 'Samples < 3000' are lost to rarefaction."
 )
 ```
 
 ```{r no-host-flag, results='asis'}
 no_host <- dplyr::filter(sample_counts, Stage == "Stage 4",
-                         !is.na(Samples_Below_5000), Samples_Below_5000 > 0)
+                         !is.na(Samples_Below_Depth), Samples_Below_Depth > 0)
 if (nrow(no_host) > 0) {
-  cat("**Rarefaction warning.** The following will be dropped at rarefaction depth 5000:\n\n")
+  cat("**Rarefaction warning.** The following will be dropped at rarefaction depth 3000:\n\n")
   for (i in seq_len(nrow(no_host))) {
-    cat(sprintf("- %s: %d sample(s) below 5000 reads\n",
-                no_host$PrimerSet[i], no_host$Samples_Below_5000[i]))
+    cat(sprintf("- %s: %d sample(s) below 3000 reads\n",
+                no_host$PrimerSet[i], no_host$Samples_Below_Depth[i]))
   }
 }
 ```

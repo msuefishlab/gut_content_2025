@@ -1,0 +1,174 @@
+---
+title: "Stage 2 — Two Analysis Tracks: ASV and Family, Both Primer Sets"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 4.5, dpi = 300)
+
+# Development switch: DEV = TRUE runs a fast pass (fewer permutations); the
+# manuscript is knit with DEV = FALSE. Only Monte-Carlo error on the permutation
+# p-values depends on it.
+DEV   <- FALSE
+NPERM <- if (DEV) 999 else 9999
+
+# Root + object-layer API. core_setup.R builds ps1/ps2 (rarefied, flat at the
+# analysis depth) and exposes, via _models.R: pk_core_model_ps() (Track A ASV
+# floor / Track B family glom + complete-case pruning), diet_dist(),
+# marginal_adonis(), meta_df(), the output harness, and the constants
+# ANALYSIS_DEPTH / TRACKA_MIN_PREV / TRACKA_MIN_READS.
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+suppressPackageStartupMessages({library(dplyr)})
+
+STAGE <- "02_tracks"
+open_log(STAGE)
+set.seed(RERUN_SEED)
+```
+
+# Stage 2 — Two analysis tracks
+
+The analysis is carried at **two grains**, and both are reported side by side.
+Neither is privileged; the point is to see whether the headline effect depends
+on the grain (analysis plan, Stage 2):
+
+> *"Carry both. Report the headline effect at both grains, in both primer sets,
+> in a single table. If the two grains disagree... that is a result."*
+
+**Track A — ASV level, abundance-filtered.** Amplicon sequence variants are exact
+sequences — effectively prey haplotypes, the finest available resolution. A
+prevalence/abundance floor excludes the stochastic rare tail. The floor is
+pre-specified and fixed (Rule 1): a taxon must appear in
+**≥ `r TRACKA_MIN_PREV` samples** and total **≥ `r TRACKA_MIN_READS` reads**.
+Because this filter runs *after* rarefaction, per-sample sums are no longer
+equal, so all distances here are computed on proportions (Bray–Curtis) or
+presence/absence (Jaccard), never on raw counts.
+
+**Track B — the grain at which the environment was measured.** The D-net
+invertebrate samples were identified to **family** (insects) or class/order
+(non-insects). Any diet-versus-availability comparison must be made at this
+grain, because it is the finest grain at which *both* sides exist.
+
+### The trade-off, surfaced rather than buried
+
+Finer grain (ASV) captures real biological structure but is maximally exposed to
+undersampling noise and to **site-endemism**: prey haplotypes are often unique to
+a single creek, so two creeks may share almost no ASVs even when their
+family-level communities are similar. Coarser grain (family) buys robustness and
+comparability with the environmental data, at the cost of resolution — and it may
+*change* the apparent effect size. Where the two grains disagree, or where
+cross-primer concordance holds at one grain and fails at the other, **that is the
+result** (Rule 2) and is reported as such, not resolved by preference.
+
+All models below are the same marginal (Type III) PERMANOVA — `diet ~ waveform +
+region + sex + body size + parasitism` — on the *P. kingsleyae* core, at the
+analysis depth (`r format(ANALYSIS_DEPTH, big.mark = ",")` reads).
+
+```{r two-track, include=FALSE}
+rows <- list()
+for (ps_n in 1:2) {
+  ps_name <- paste0("PS", ps_n)
+  psr <- get(paste0("ps", ps_n))   # rarefied, flat object from core_setup
+  for (grain in c("asv", "family")) {
+    psm <- pk_core_model_ps(psr, grain = grain)
+    if (nsamples(psm) < 10 || ntaxa(psm) < 2) {
+      rr_log(sprintf("%s %s: too few samples/taxa, skipped", ps_name, grain))
+      next
+    }
+    for (metric in c("bray", "jaccard")) {
+      dmat <- diet_dist(psm, metric)
+      md <- meta_df(psm)
+      at <- marginal_adonis(dmat, md,
+        "Waveform_Type + region2 + Sex + body_size + Parasite",
+        nperm = NPERM, seed = RERUN_SEED)
+      wf <- at[at$term == "Waveform_Type", ]
+      rows[[paste(ps_name, grain, metric)]] <- data.frame(
+        primerset = ps_name, track = ifelse(grain == "asv", "A (ASV)", "B (Family)"),
+        metric = metric, n_samples = nsamples(psm), n_taxa = ntaxa(psm),
+        waveform_R2 = round(wf$R2, 4), waveform_F = round(wf$F, 3),
+        waveform_p = wf$`Pr(>F)`)
+      rr_log(sprintf("%s | %s | %s: waveform R2=%.4f F=%.2f p=%.3f (n=%d, taxa=%d)",
+                     ps_name, grain, metric, wf$R2, wf$F, wf$`Pr(>F)`,
+                     nsamples(psm), ntaxa(psm)))
+    }
+  }
+}
+tab <- do.call(rbind, rows)
+write_table(tab, STAGE, "two_track_headline.csv")
+```
+
+## 2.1 The two-track headline table
+
+```{r two-track-show, echo=FALSE}
+knitr::kable(tab, row.names = FALSE,
+             caption = "Headline waveform effect at both grains (Track A ASV-floored, Track B family), both primer sets, Bray-Curtis and Jaccard.")
+```
+
+## Cross-primer and cross-grain concordance
+
+Cross-primer concordance is the strongest available evidence: PS1 and PS2 amplify
+partially different prey communities, so a result appearing in **both** is
+substantially more credible than one appearing in only one. Below, the
+Bray–Curtis waveform p from each primer set is placed side by side, per track, so
+the concordance (or its absence) can be read plainly.
+
+```{r concord, include=FALSE}
+bc <- tab[tab$metric == "bray", ]
+concord <- bc %>% dplyr::group_by(track) %>%
+  dplyr::summarize(
+    PS1_p = waveform_p[primerset == "PS1"][1],
+    PS2_p = waveform_p[primerset == "PS2"][1],
+    both_sig = all(c(waveform_p[primerset == "PS1"][1],
+                     waveform_p[primerset == "PS2"][1]) < 0.05),
+    .groups = "drop") %>%
+  as.data.frame()
+write_table(concord, STAGE, "concordance_summary.csv")
+tag_finding(STAGE, "2.1-two-track", "verified-by-execution",
+            paste("Headline waveform effect reported at both grains x both primer",
+                  "sets (two_track_headline.csv). Concordance summarized;",
+                  "any grain/primer disagreement is reported, not resolved."))
+```
+
+```{r concord-show, echo=FALSE}
+knitr::kable(concord, row.names = FALSE, digits = 4,
+             caption = "Cross-primer concordance of the Bray-Curtis waveform effect, per track.")
+```
+
+```{r concord-prose, echo=FALSE, results='asis'}
+msg <- apply(concord, 1, function(r) {
+  sprintf("- **Track %s**: PS1 p = %s, PS2 p = %s — %s across both primer sets.",
+          r[["track"]], format(as.numeric(r[["PS1_p"]]), digits = 3),
+          format(as.numeric(r[["PS2_p"]]), digits = 3),
+          if (isTRUE(as.logical(r[["both_sig"]]))) "**concordant** (both significant at 0.05)"
+          else "**discordant** (not both significant at 0.05)")
+})
+cat(paste(msg, collapse = "\n"), "\n\n")
+cat("A result carried by only one primer set is reported as such and cannot bear a headline claim alone. Whether the two grains agree is likewise reported, not adjudicated: an effect that depends on the analyst's choice of grain is, per Rule 2, itself the finding.\n")
+```
+
+```{r close, include=FALSE}
+write_session_info(STAGE)
+close_log()
+```
+
+## What this stage cannot show
+
+The two-track table describes *how the population-level headline behaves across
+grain and primer set*. It does not, and cannot, separate waveform from creek:
+every BP-vs-TP contrast here is simultaneously a contrast of one set of creeks
+against another (the positivity violation, plan I.2). Concordance across grains
+and primer sets strengthens the *descriptive* claim that BP and TP populations
+differ in diet; it does not license a causal reading. The direct, confound-free
+tests live in Stages 6 and 8.

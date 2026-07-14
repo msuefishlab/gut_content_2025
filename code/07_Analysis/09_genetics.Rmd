@@ -1,0 +1,158 @@
+---
+title: "Stage 9 — Rival Elimination 2: Population History (Genetic Distance)"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+
+# Development toggle. This stage performs only a filesystem search and a report/
+# stop decision — no permutations, no models — so DEV changes nothing. It is
+# carried only for harness consistency with the other analysis stages.
+DEV <- FALSE
+
+# Root + harness (logging, write_table, tag_finding, stage_dir). core_setup.R
+# provides the audit harness and the `root` used by the search below.
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+STAGE <- "09_genetics"
+open_log(STAGE)
+```
+
+# Overview
+
+Creeks differ not only in space and habitat but in **ancestry**. Fish in
+different creeks are differently related, and diet could track population
+structure — via drift, or via any heritable trait correlated with population —
+rather than perception. Population history is therefore a distinct rival to the
+waveform interpretation, separate from the geographic rival eliminated in Stage
+7.
+
+**The intended test.** If genome-wide pairwise genetic distances were available
+for these *P. kingsleyae* populations, we would condition the diet dbRDA on them
+alongside the Stage-7 spatial basis and ask whether the waveform term survives.
+
+**The binding constraint (analysis_plan_v2, Stage 9).** *If genome-wide pairwise
+genetic distances are not present in or reachable from this branch, report that,
+and stop.* Do **not** simulate, approximate, or substitute a proxy. A fabricated
+or borrowed distance matrix would not eliminate the rival — it would launder an
+assumption into the model and give a false sense of control. Accordingly this is
+a short **"rival-not-testable"** documentation stage: it searches, and if the
+data are absent it records their absence and halts.
+
+## How the result would read (were the data present)
+
+- If waveform's effect **collapses** once genetic distance is conditioned out,
+  the diet difference tracks **ancestry, not perception** — a clean rival
+  elimination in the *negative* direction.
+- If it **survives**, then neither space nor ancestry accounts for it, which is
+  the strongest observational position available — but it is **still not
+  identification** (a fish eating differently is not a fish demonstrably *using
+  its EOD* to choose prey).
+
+---
+
+# Search: are population genetic distances present on this branch?
+
+We search the repository's `input_data/` and `output_data/` trees for any asset
+that could carry genome-wide pairwise genetic distances between these
+populations: F_ST / d_xy tables, VCFs, PLINK binaries, PHYLIP/`.bed` distance
+files, or anything named for pairwise genetic distance or population genetics.
+
+```{r search}
+rr_log("Searching this branch for genome-wide pairwise genetic distances...")
+
+patterns <- c("fst", "dxy", "\\.vcf", "genetic.?dist", "pairwise.*gen",
+              "plink", "\\.bed$", "popgen", "\\.phylip")
+hits <- character(0)
+search_dirs <- c(file.path(root, "input_data"),
+                 file.path(root, "output_data"))
+for (d in search_dirs) {
+  if (!dir.exists(d)) next
+  ff <- list.files(d, recursive = TRUE, full.names = TRUE)
+  for (p in patterns) hits <- c(hits, ff[grepl(p, ff, ignore.case = TRUE)])
+}
+hits <- unique(hits)
+
+# The only phylogenetic asset on this branch is a CROSS-SPECIES dated tree, not
+# within-P. kingsleyae population distances. Record its presence explicitly so
+# the distinction is on the record and cannot be mistaken for population data.
+species_tree <- list.files(file.path(root, "input_data"),
+                           pattern = "timtree|iqtree", full.names = TRUE)
+
+rr_log(sprintf("candidate genetic-distance files found: %d", length(hits)))
+if (length(hits)) rr_print(hits)
+rr_log(sprintf("cross-species dated tree(s) present (NOT population distances): %s",
+               paste(basename(species_tree), collapse = ", ")))
+```
+
+# Decision: report and stop
+
+```{r decision}
+available <- length(hits) > 0
+
+hits_tab <- data.frame(
+  candidate_file = if (length(hits)) hits else NA_character_,
+  stringsAsFactors = FALSE)
+write_table(hits_tab, STAGE, "genetic_distance_candidates.csv")
+
+if (available) {
+  rr_log("Genetic-distance candidates found -- MANUAL REVIEW required before use.")
+  tag_finding(STAGE, "9-genetics", "verified-by-execution",
+              "Candidate genetic-distance files exist; conditioning NOT auto-run -- requires manual confirmation these are within-P. kingsleyae population distances.")
+} else {
+  rr_log("\nNo genome-wide within-P. kingsleyae pairwise genetic distances exist on")
+  rr_log("this branch. Per spec Stage 9: REPORT AND STOP. No proxy is substituted.")
+  tag_finding(STAGE, "9-genetics", "verified-by-execution",
+              paste("ABSENT: no genome-wide within-P. kingsleyae genetic distances",
+                    "on this branch (only a cross-species dated tree). Ancestry",
+                    "cannot be conditioned out here; rival not tested. No proxy used."))
+}
+```
+
+```{r outcome, results='asis', echo=FALSE}
+if (!available) {
+  cat("**Outcome: ABSENT.** No genome-wide within-*P. kingsleyae* pairwise genetic",
+      "distances are present or reachable on this branch. The only phylogenetic asset",
+      "is a cross-species dated tree (`ssAll_iqtree_timtree`), which resolves",
+      "relationships *among mormyrid species*, not *among P. kingsleyae populations*,",
+      "and so cannot serve as a within-species population-distance matrix. Per the",
+      "plan, we report the absence and stop: the ancestry rival cannot be conditioned",
+      "out on this branch, and no proxy is substituted. This is a limitation of the",
+      "available data, not a result about ancestry.")
+} else {
+  cat("**Outcome: candidate files found.** Conditioning is *not* run automatically;",
+      "the candidates require manual confirmation that they are within-*P. kingsleyae*",
+      "population distances (not cross-species or unrelated genomic assets) before any",
+      "dbRDA conditioning is attempted.")
+}
+```
+
+## What this does and does not establish
+
+Reporting the absence is honest bookkeeping, not evidence. It does **not** show
+that diet is independent of ancestry — only that this branch cannot test the
+question. The waveform interpretation therefore remains conditioned on the rivals
+that *were* testable here (notably geography, Stage 7), with population history
+flagged as an untested alternative to be revisited if genome-wide genetic
+distances for these populations become available.
+
+```{r close}
+write_session_info(STAGE)
+close_log()
+```
+
+---
+
+*Stage 9 complete (rival not testable on this branch; reported and stopped).*

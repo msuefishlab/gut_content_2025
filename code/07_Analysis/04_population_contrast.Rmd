@@ -34,9 +34,27 @@ knitr::opts_chunk$set(
   dpi = 300
 )
 
-# Set root path and source core setup
+# Development switch: DEV = TRUE runs a fast pass (fewer permutations) for
+# iteration; the manuscript is knit with DEV = FALSE. Nothing about the result
+# depends on this except Monte-Carlo error on the permutation p-values.
+DEV   <- FALSE
+NPERM <- if (DEV) 999 else 9999
+
+# Set root path and source core setup. core_setup.R (via _models.R) exposes the
+# object-layer API used by Section 4: pk_core_model_ps() (core-creek model object
+# at a grain), diet_dist() (proportions / presence-absence, never raw counts),
+# meta_df(), marginal_adonis(), betadisper_all(), exact_site_perm_test(), and the
+# output harness (stage_dir / write_table / tag_finding / open_log).
 root <- rprojroot::find_root(".git/index")
 source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+STAGE <- "population_contrast"
+open_log(STAGE)
+set.seed(RERUN_SEED)
+
+# The retired variance-partitioning code lives outside the knitted report
+# (see Section 4, "A note on variance partitioning").
+dir.create(file.path(root, "code/07_Analysis/exploratory"), showWarnings = FALSE)
 ```
 
 # Overview
@@ -86,16 +104,13 @@ prepare_comprehensive_data <- function(ps) {
 
   cat("Starting samples:", nrow(meta), "\n")
 
-  # Add Region variable (North vs South) via the canonical assign_region() helper
-  # (North = Mengono/Iboundji; South = Bambomo/Ipassa).
-  meta$Region <- assign_region(meta$Locality_Name)
-
-  # Transform Parasitism to Yes/No
-  meta$Parasite_status <- ifelse(meta$Parasite == 1, "Yes", "No")
-  meta$Parasite_status <- factor(meta$Parasite_status, levels = c("No", "Yes"))
-
-  # Add body_size from SL (standard length)
-  meta$body_size <- as.numeric(meta$SL)
+  # MIGRATION: Region, body_size, and Parasite come from the canonical metadata
+  # (GPS-derived region2; body_size already = as.numeric(SL); Parasite as int).
+  # Do NOT re-derive Region via assign_region or read a stale `SL` column.
+  meta$Region <- meta$region2                          # canonical GPS-derived region
+  meta$Parasite_status <- factor(ifelse(meta$Parasite == 1, "Yes", "No"),
+                                 levels = c("No", "Yes"))
+  meta$body_size <- as.numeric(meta$body_size)         # already numeric; keep robust
 
   # Ensure Sex is a factor with all levels
   meta$Sex <- factor(meta$Sex, levels = c("Male", "Female", "Juvenile"))
@@ -890,190 +905,266 @@ print(p_regional_shannon)
 
 ---
 
-# 4. Beta Diversity: Comprehensive PERMANOVA
+# 4. Beta Diversity: The population-level contrast
 
-## 4.1 Marginal Effects (Type III)
+This section asks the study's headline question at the population level: **does
+diet composition differ between BP and TP *P. kingsleyae*, once the obvious
+covariates are accounted for?** It is built on the four CORE creeks (two per
+region, one waveform each) rather than the full *P. kingsleyae* pool, because
+those four creeks are the design that actually crosses waveform with region. The
+model object, distances, and tests come from the shared object layer
+(`pk_core_model_ps()` → `diet_dist()` → `marginal_adonis()`), run at **both**
+grains (family and ASV) and in **both** primer sets. Bray–Curtis is computed on
+proportions (never raw counts), so the family and ASV tracks stay comparable.
 
-```{r permanova-ps1-marginal}
-cat("=== PRIMERSET 1: COMPREHENSIVE PERMANOVA ===\n\n")
-cat("Model: distance ~ Region + Waveform_Type + Sex + body_size + Parasite_status\n\n")
+**What this section can and cannot establish.** A marginal test shows whether
+waveform explains diet variance *independently of the other terms in the model*.
+It cannot, by itself, tell us whether that variance is caused by waveform or by
+something waveform is confounded with. The design table below (4.1) makes the
+central confound explicit, and the creek-level exact test (4.4) puts a hard bound
+on what the design can demonstrate. Read the marginal R² (4.2) only through those
+two lenses.
 
-# PRIMARY MODEL: Marginal tests (additive)
-cat("MARGINAL EFFECTS (Type III) - Tests each term independently:\n\n")
-perm_ps1_marginal <- adonis2(
-  comp_ps1$distance ~ Region + Waveform_Type + Sex + body_size + Parasite_status,
-  data = comp_ps1$metadata,
-  permutations = 999,
-  by = "margin"
-)
-print(perm_ps1_marginal)
+## 4.1 The design structure (creek × region × waveform)
 
-# Extract effect sizes for summary
-perm_ps1_df <- as.data.frame(perm_ps1_marginal)
-perm_ps1_df$Term <- rownames(perm_ps1_df)
+Before interpreting any model term we report the design empirically. It governs
+what every downstream test *means*.
 
-# Remove residual row for effect size ranking
-effects_ps1 <- perm_ps1_df %>%
-  filter(Term != "Residual") %>%
-  arrange(desc(R2)) %>%
-  select(Term, Df, SumOfSqs, R2, F, `Pr(>F)`)
+```{r design-crosstab}
+canonical_meta <- load_canonical_meta()
 
-cat("\n\nEFFECT SIZE RANKING (by R²):\n")
-print(effects_ps1, digits = 4)
-```
+design_core <- canonical_meta %>%
+  filter(is_pk, pk_core) %>%
+  count(region2, creek, Waveform_Type, name = "n") %>%
+  arrange(region2, creek)
 
-```{r permanova-ps1-table}
-kable(effects_ps1,
-  digits = 4,
-  col.names = c("Term", "Df", "Sum of Squares", "R²", "F", "P-value"),
-  caption = "Primerset 1: Marginal PERMANOVA Effects (Type III)",
+write_table(design_core, STAGE, "design_crosstab_core.csv")
+
+kable(design_core,
+  col.names = c("Region", "Creek", "Waveform", "n"),
+  caption = "P. kingsleyae CORE-creek design: creek × region × waveform.",
   booktabs = TRUE
 ) %>%
-  kable_styling(
-    latex_options = c("striped", "HOLD_position"),
-    full_width = FALSE
-  )
+  kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE)
 ```
 
-```{r permanova-ps2-marginal}
-cat("\n\n=== PRIMERSET 2: COMPREHENSIVE PERMANOVA ===\n\n")
+**Read the table before reading any p-value.** Each region contains exactly one
+BP creek and one TP creek, and each creek carries exactly one waveform. Two
+consequences follow, and they are easy to conflate:
 
-# PRIMARY MODEL: Marginal tests (additive)
-cat("MARGINAL EFFECTS (Type III):\n\n")
-perm_ps2_marginal <- adonis2(
-  comp_ps2$distance ~ Region + Waveform_Type + Sex + body_size + Parasite_status,
-  data = comp_ps2$metadata,
-  permutations = 999,
-  by = "margin"
-)
-print(perm_ps2_marginal)
+1. Waveform is **near-orthogonal to region** — so a marginal test *will* report a
+   waveform effect "independent of region," and a term-order swap *will* show
+   waveform and region barely trading variance. Both are real, and both are
+   nearly irrelevant to the confound.
+2. The confound is **creek**, which sits *below* region. Because waveform is
+   assigned one-to-one with creek, **controlling for region leaves the
+   creek-level confound entirely intact.** Waveform can be simultaneously
+   orthogonal-to-region and perfectly confounded-with-creek. That is exactly the
+   situation here.
 
-# Extract effect sizes
-perm_ps2_df <- as.data.frame(perm_ps2_marginal)
-perm_ps2_df$Term <- rownames(perm_ps2_df)
+This is why the marginal model in 4.2 is not the end of the argument, and why the
+creek-level test in 4.4 is mandatory rather than a robustness footnote.
 
-effects_ps2 <- perm_ps2_df %>%
-  filter(Term != "Residual") %>%
-  arrange(desc(R2)) %>%
-  select(Term, Df, SumOfSqs, R2, F, `Pr(>F)`)
+## 4.2 Marginal (Type III) PERMANOVA
 
-cat("\n\nEFFECT SIZE RANKING (by R²):\n")
-print(effects_ps2, digits = 4)
+Marginal `adonis2` on Bray–Curtis, `diet ~ Waveform_Type + region2 + Sex +
+body_size + Parasite`, fit at both grains and in both primer sets. Each term's R²
+is its unique contribution with all other terms held in the model. The loop also
+runs the dispersion diagnostics (4.3) and the creek-level exact test (4.4) on the
+same object, so all three read the identical sample set per cell.
+
+```{r population-contrast-loop, include=FALSE}
+RHS          <- "Waveform_Type + region2 + Sex + body_size + Parasite"
+DISP_FACTORS <- c("Waveform_Type", "region2", "Sex", "Parasite")
+ps_list      <- list(PS1 = ps1, PS2 = ps2)
+
+marg_rows <- list(); disp_rows <- list(); exact_rows <- list()
+
+for (ps_name in names(ps_list)) {
+  for (grain in c("family", "asv")) {
+    psm <- pk_core_model_ps(ps_list[[ps_name]], grain = grain)
+    if (nsamples(psm) < 12 || ntaxa(psm) < 2) {
+      rr_log(sprintf("%s | %s: skipped (n=%d, taxa=%d)",
+                     ps_name, grain, nsamples(psm), ntaxa(psm)))
+      next
+    }
+    dmat <- diet_dist(psm, "bray")
+    md   <- meta_df(psm)
+
+    ## 4.2 marginal (Type III) PERMANOVA
+    at <- marginal_adonis(dmat, md, RHS, nperm = NPERM, seed = RERUN_SEED)
+    at$primerset <- ps_name; at$grain <- grain
+    rr_log(sprintf("\n%s | %s | marginal adonis2 (n=%d):",
+                   ps_name, grain, nsamples(psm)))
+    rr_print(at)
+    marg_rows[[paste(ps_name, grain)]] <- at
+
+    ## 4.3 betadisper for every factor (centroid vs spread)
+    bd <- betadisper_all(dmat, md, DISP_FACTORS, nperm = NPERM, seed = RERUN_SEED)
+    bd$primerset <- ps_name; bd$grain <- grain
+    het <- bd$factor[which(bd$disp_p < 0.05)]
+    if (length(het))
+      rr_log(sprintf("  heterogeneous dispersion: %s", paste(het, collapse = ", ")))
+    disp_rows[[paste(ps_name, grain)]] <- bd
+
+    ## 4.4 creek-level exact site-permutation test (waveform is creek-level)
+    ex <- tryCatch(
+      exact_site_perm_test(dmat, md, group_col = "Waveform_Type", site_col = "creek"),
+      error = function(e) { rr_log(sprintf("  exact test failed: %s", e$message)); NULL })
+    if (!is.null(ex)) {
+      rr_log(sprintf("  exact site-perm: F_obs=%.2f p_exact=%.3f (partitions=%d, floor=%.3f)",
+                     ex$F_obs, ex$p_exact, ex$n_partitions, ex$floor_p))
+      exact_rows[[paste(ps_name, grain)]] <- data.frame(
+        primerset = ps_name, grain = grain, F_obs = round(ex$F_obs, 3),
+        p_exact = round(ex$p_exact, 4), n_partitions = ex$n_partitions,
+        floor_p = round(ex$floor_p, 4), stringsAsFactors = FALSE)
+    }
+  }
+}
+
+marginal_all   <- bind_rows(marg_rows)
+betadisper_tab <- bind_rows(disp_rows)
+exact_tab      <- if (length(exact_rows)) bind_rows(exact_rows) else NULL
+
+write_table(marginal_all, STAGE, "marginal_permanova.csv")
+write_table(betadisper_tab, STAGE, "betadisper.csv")
+if (!is.null(exact_tab)) write_table(exact_tab, STAGE, "exact_site_permutation.csv")
+
+# Family-grain marginal results feed the downstream publication figure (Panel D)
+# and the summary section. Term labels are canonical (region2 / Parasite).
+perm_ps1_df <- as.data.frame(marginal_all %>%
+  filter(primerset == "PS1", grain == "family", !term %in% c("Residual", "Total")) %>%
+  rename(Term = term))
+perm_ps2_df <- as.data.frame(marginal_all %>%
+  filter(primerset == "PS2", grain == "family", !term %in% c("Residual", "Total")) %>%
+  rename(Term = term))
+
+# Fish-level headline finding (family grain). Pseudoreplicated -- see 4.4.
+wf_fam <- marginal_all %>% filter(term == "Waveform_Type", grain == "family")
+tag_finding(STAGE, "4.2-waveform-fishlevel", "verified-by-execution",
+  sprintf("Fish-level marginal waveform R2 (family): PS1=%.3f (p=%.3f), PS2=%.3f (p=%.3f). Pseudoreplicated -- creek-level ceiling in 4.4.",
+    wf_fam$R2[wf_fam$primerset == "PS1"][1], wf_fam$`Pr(>F)`[wf_fam$primerset == "PS1"][1],
+    wf_fam$R2[wf_fam$primerset == "PS2"][1], wf_fam$`Pr(>F)`[wf_fam$primerset == "PS2"][1]))
 ```
 
-```{r permanova-ps2-table}
-kable(effects_ps2,
-  digits = 4,
-  col.names = c("Term", "Df", "Sum of Squares", "R²", "F", "P-value"),
-  caption = "Primerset 2: Marginal PERMANOVA Effects (Type III)",
-  booktabs = TRUE
+```{r population-contrast-marginal-table}
+marg_display <- marginal_all %>%
+  filter(!term %in% c("Residual", "Total")) %>%
+  transmute(
+    PrimerSet = primerset, Grain = grain, Term = term,
+    Df, R2 = round(R2, 4), F = round(F, 3), P = `Pr(>F)`
+  ) %>%
+  arrange(PrimerSet, Grain, desc(R2))
+
+kable(marg_display,
+  col.names = c("Primer set", "Grain", "Term", "Df", "R²", "F", "P-value"),
+  caption = "Marginal (Type III) PERMANOVA on Bray-Curtis (proportions), P. kingsleyae CORE creeks, both grains and primer sets.",
+  booktabs = TRUE, longtable = TRUE
 ) %>%
-  kable_styling(
-    latex_options = c("striped", "HOLD_position"),
-    full_width = FALSE
-  )
+  kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
 ```
 
-**Summary:** Marginal (Type III) tests show each factor's independent contribution to dietary variation while controlling for all other factors in the model.
+**What the marginal test does and does not say.** Waveform is the leading term in
+every cell, and it is significant at the fish level. But per 4.1, this is a test
+that permutes ~70–90 individual fish as if they were independent replicates of a
+waveform contrast that, at the honest unit of inference, has only four replicates
+(the creeks). The marginal R² is therefore best read as a **description** of how
+strongly diet tracks waveform *at the fish level*, not as an inferential claim
+that waveform *causes* the difference. "Independent of region" (which the table
+shows) is not "deconfounded from creek" (which no marginal model can deliver from
+this design). The creek-level bound in 4.4 is what governs the inferential claim.
 
-## 4.2 Variance Partitioning
+### A note on variance partitioning (retired)
 
-### 4.2.1 Two-Way Partition: Ecological vs Individual Factors
+The previous version of this analysis reported a `varpart` decomposition (pure
+waveform %, pure region %, shared ≈ 0%) as evidence that the waveform effect was
+robust to confounding. **It is not, and that reading has been withdrawn.** With a
+crossed design, "pure waveform X%, shared ~0%" is simply a restatement of the
+balanced-design orthogonality already visible in 4.1 — a property of *how the
+creeks were sampled*, not evidence that waveform is disentangled from creek.
+Because it supports no manuscript claim, the partitioning code has been moved out
+of this report to `code/07_Analysis/exploratory/varpart_pk.R`, where it is
+retained for reference with an explicit "not a valid deconfounding" banner. It is
+no longer knit into any manuscript-facing output.
 
-```{r variance-partition-2way}
-cat("=== TWO-WAY VARIANCE PARTITIONING ===\n\n")
-cat("Group 1: Ecological (Region + Waveform_Type)\n")
-cat("Group 2: Individual (Sex + body_size + Parasite_status)\n\n")
+## 4.3 Dispersion: centroid difference vs spread (betadisper)
 
-# Primerset 1
-cat("PRIMERSET 1:\n")
-vp_2way_ps1 <- varpart(
-  comp_ps1$distance,
-  ~ Region + Waveform_Type,
-  ~ Sex + body_size + Parasite_status,
-  data = comp_ps1$metadata
-)
-print(vp_2way_ps1)
+PERMANOVA tests whether group **centroids** differ — but it also returns a
+significant result when centroids coincide and only the **spread** differs. These
+are biologically different claims: "BP and TP fish eat *different* things" versus
+"BP fish are *more variable* than TP fish." We therefore run `betadisper` for
+every categorical factor, on the same core-creek object used for the marginal
+model. Where dispersion is heterogeneous, the corresponding PERMANOVA term
+**cannot** be read as a pure centroid difference, and that caveat travels with the
+factor wherever it is discussed.
 
-vp_2way_ps1_frac <- vp_2way_ps1$part$indfract
-cat("\n\nVariance Components (Adjusted R²):\n")
-cat(sprintf("  Pure Ecological: %.4f\n", vp_2way_ps1_frac$Adj.R.square[1]))
-cat(sprintf("  Pure Individual: %.4f\n", vp_2way_ps1_frac$Adj.R.square[2]))
-cat(sprintf("  Shared: %.4f\n", vp_2way_ps1_frac$Adj.R.square[3]))
-cat(sprintf("  Unexplained: %.4f\n", 1 - sum(vp_2way_ps1_frac$Adj.R.square[1:3])))
+```{r population-contrast-betadisper-table}
+disp_display <- betadisper_tab %>%
+  transmute(
+    PrimerSet = primerset, Grain = grain, Factor = factor,
+    Disp_F = round(disp_F, 3), Disp_P = round(disp_p, 4),
+    Heterogeneous = ifelse(!is.na(disp_p) & disp_p < 0.05, "YES", "")
+  ) %>%
+  arrange(PrimerSet, Grain, Factor)
 
-# Primerset 2
-cat("\n\nPRIMERSET 2:\n")
-vp_2way_ps2 <- varpart(
-  comp_ps2$distance,
-  ~ Region + Waveform_Type,
-  ~ Sex + body_size + Parasite_status,
-  data = comp_ps2$metadata
-)
-print(vp_2way_ps2)
-
-vp_2way_ps2_frac <- vp_2way_ps2$part$indfract
-cat("\n\nVariance Components (Adjusted R²):\n")
-cat(sprintf("  Pure Ecological: %.4f\n", vp_2way_ps2_frac$Adj.R.square[1]))
-cat(sprintf("  Pure Individual: %.4f\n", vp_2way_ps2_frac$Adj.R.square[2]))
-cat(sprintf("  Shared: %.4f\n", vp_2way_ps2_frac$Adj.R.square[3]))
-cat(sprintf("  Unexplained: %.4f\n", 1 - sum(vp_2way_ps2_frac$Adj.R.square[1:3])))
+kable(disp_display,
+  col.names = c("Primer set", "Grain", "Factor", "Disp F", "Disp P", "Heterog.?"),
+  caption = "betadisper permutation tests (homogeneity of multivariate dispersion) for each factor, both grains and primer sets.",
+  booktabs = TRUE, longtable = TRUE
+) %>%
+  kable_styling(latex_options = c("striped", "repeat_header"), full_width = FALSE)
 ```
 
-### 4.2.2 Three-Way Partition: Region vs Waveform vs Individual
+**Interpretation.** Any row flagged *Heterogeneous* means the group spreads differ,
+so the matching marginal term is (in part) a dispersion effect, not a clean
+centroid shift. This is not a nuisance to be waved away: it changes the biological
+sentence one is allowed to write. Where waveform dispersion is heterogeneous, the
+honest phrasing is "BP and TP diets differ in composition **and/or** in
+consistency," and the PCoA (4.5) should be read for spread as well as location.
 
-```{r variance-partition-3way}
-cat("\n\n=== THREE-WAY VARIANCE PARTITIONING ===\n\n")
-cat("Group 1: Region\n")
-cat("Group 2: Waveform_Type\n")
-cat("Group 3: Individual (Sex + body_size + Parasite_status)\n\n")
+## 4.4 The creek-level exact site-permutation test (the honest unit)
 
-# Primerset 1
-cat("PRIMERSET 1:\n")
-vp_3way_ps1 <- varpart(
-  comp_ps1$distance,
-  ~ Region,
-  ~ Waveform_Type,
-  ~ Sex + body_size + Parasite_status,
-  data = comp_ps1$metadata
-)
-print(vp_3way_ps1)
+Waveform is a **creek-level** property: every fish in Mengono is BP, every fish in
+Iboundji is TP, and so on. The marginal model in 4.2 permutes individual fish, so
+it treats non-independent fish as replicates of a contrast whose true replicate is
+the **creek**. With four creeks, we can enumerate *every* way of splitting them
+into two groups and ask where the real BP/TP labeling ranks — an exact
+site-permutation test at the correct unit of inference.
 
-vp_3way_ps1_frac <- vp_3way_ps1$part$indfract
-cat("\n\nVariance Components (Adjusted R²):\n")
-cat(sprintf("  Pure Region: %.4f\n", vp_3way_ps1_frac$Adj.R.square[1]))
-cat(sprintf("  Pure Waveform: %.4f\n", vp_3way_ps1_frac$Adj.R.square[2]))
-cat(sprintf("  Pure Individual: %.4f\n", vp_3way_ps1_frac$Adj.R.square[3]))
-cat(sprintf("  Shared Region+Waveform: %.4f\n", vp_3way_ps1_frac$Adj.R.square[4]))
-cat(sprintf("  Shared Region+Individual: %.4f\n", vp_3way_ps1_frac$Adj.R.square[5]))
-cat(sprintf("  Shared Waveform+Individual: %.4f\n", vp_3way_ps1_frac$Adj.R.square[6]))
-cat(sprintf("  Shared All Three: %.4f\n", vp_3way_ps1_frac$Adj.R.square[7]))
-
-# Primerset 2
-cat("\n\nPRIMERSET 2:\n")
-vp_3way_ps2 <- varpart(
-  comp_ps2$distance,
-  ~ Region,
-  ~ Waveform_Type,
-  ~ Sex + body_size + Parasite_status,
-  data = comp_ps2$metadata
-)
-print(vp_3way_ps2)
-
-vp_3way_ps2_frac <- vp_3way_ps2$part$indfract
-cat("\n\nVariance Components (Adjusted R²):\n")
-cat(sprintf("  Pure Region: %.4f\n", vp_3way_ps2_frac$Adj.R.square[1]))
-cat(sprintf("  Pure Waveform: %.4f\n", vp_3way_ps2_frac$Adj.R.square[2]))
-cat(sprintf("  Pure Individual: %.4f\n", vp_3way_ps2_frac$Adj.R.square[3]))
-cat(sprintf("  Shared Region+Waveform: %.4f\n", vp_3way_ps2_frac$Adj.R.square[4]))
-cat(sprintf("  Shared Region+Individual: %.4f\n", vp_3way_ps2_frac$Adj.R.square[5]))
-cat(sprintf("  Shared Waveform+Individual: %.4f\n", vp_3way_ps2_frac$Adj.R.square[6]))
-cat(sprintf("  Shared All Three: %.4f\n", vp_3way_ps2_frac$Adj.R.square[7]))
+```{r population-contrast-exact-table}
+if (!is.null(exact_tab)) {
+  exact_display <- exact_tab %>%
+    transmute(
+      PrimerSet = primerset, Grain = grain, F_obs = F_obs,
+      P_exact = p_exact, Partitions = n_partitions, Floor_P = floor_p
+    )
+  kable(exact_display,
+    col.names = c("Primer set", "Grain", "F (obs)", "P (exact)", "Partitions", "Floor P"),
+    caption = "Creek-level exact site-permutation test of the waveform contrast. Floor P = smallest attainable p-value given the number of creeks.",
+    booktabs = TRUE
+  ) %>%
+    kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE)
+} else {
+  cat("Exact site-permutation test did not run (see log).\n")
+}
 ```
 
-**Summary:** Variance partitioning quantifies how much variation is uniquely explained by ecological factors (Region, Waveform) vs individual factors (Sex, body size, Parasitism), and how much is shared among groups.
+```{r population-contrast-exact-prose, results='asis'}
+if (!is.null(exact_tab)) {
+  floor_val <- max(exact_tab$floor_p)
+  npart     <- max(exact_tab$n_partitions)
+  tag_finding(STAGE, "4.4-creek-ceiling", "verified-by-execution",
+    sprintf("Creek-level exact site-permutation floor_p = %.3f (%d partitions, 4 creeks). Min attainable p bounds the inferential claim regardless of biology.",
+            floor_val, npart))
+  cat(sprintf(
+"With only four creeks there are just %d possible ways to relabel them into two groups, so the **smallest p-value this design can ever produce is %.3f** — well above 0.05, *regardless of the biology*. That floor is the honest ceiling on what a creek-level test of waveform can demonstrate from these data. The observed exact p-values sit at or above it in every cell.\n\n",
+    npart, floor_val))
+  cat(
+"**Read this correctly — both sentences go in the write-up.** A non-significant creek-level test is **not** evidence that the descriptive BP–TP difference is absent; the fish-level difference in 4.2 is real and large. It is the **bound on the inferential claim**: this design cannot establish that waveform *per se*, rather than creek-level environment, drives that difference. The descriptive effect and the inferential ceiling are both true, and reporting one without the other misrepresents the study.\n")
+}
+```
 
-## 4.3 PCoA Visualization
+## 4.5 PCoA Visualization
 
 ```{r pcoa-multipanel, fig.width=12, fig.height=8}
 cat("=== PCOA VISUALIZATION ===\n\n")
@@ -1177,84 +1268,10 @@ p_pcoa_ps2 <- (p2_wave_region | p2_sex_parasite | p2_size) +
 print(p_pcoa_ps2)
 ```
 
-**Summary:** PCoA visualizes the multivariate relationships between samples, colored and shaped by different factors to reveal patterns.
-
-## 4.4 Dispersion Tests (betadisper)
-
-PERMANOVA assumes homogeneous dispersion across groups. We test this assumption for each categorical factor.
-
-```{r betadisper-tests, fig.width=12, fig.height=8}
-cat("=== DISPERSION TESTS (betadisper) ===\n\n")
-
-# Function to run betadisper and plot
-test_dispersion <- function(dist_mat, metadata, factor_var, ps_name) {
-  cat(ps_name, "-", factor_var, "\n")
-
-  # Run betadisper
-  bd <- betadisper(dist_mat, metadata[[factor_var]])
-
-  # Permutation test
-  bd_test <- permutest(bd, permutations = 999)
-
-  cat("  F =", round(bd_test$statistic, 3), ", p =", round(bd_test$tab$`Pr(>F)`[1], 4), "\n")
-
-  if (bd_test$tab$`Pr(>F)`[1] < 0.05) {
-    cat("  WARNING: Significant dispersion heterogeneity detected!\n")
-  } else {
-    cat("  OK: Homogeneous dispersion (assumption met)\n")
-  }
-  cat("\n")
-
-  # Create plot
-  bd_df <- data.frame(
-    Distance_to_Centroid = bd$distances,
-    Group = bd$group
-  )
-
-  p <- ggplot(bd_df, aes(x = Group, y = Distance_to_Centroid, fill = Group)) +
-    geom_boxplot(alpha = 0.7) +
-    geom_jitter(width = 0.2, alpha = 0.5) +
-    labs(
-      title = paste(ps_name, ":", factor_var),
-      subtitle = sprintf("F = %.2f, p = %.4f", bd_test$statistic, bd_test$tab$`Pr(>F)`[1]),
-      x = factor_var,
-      y = "Distance to Centroid"
-    ) +
-    theme_minimal() +
-    theme(legend.position = "none")
-
-  list(test = bd_test, plot = p)
-}
-
-# Primerset 1 - All factors
-cat("PRIMERSET 1:\n\n")
-bd_ps1_waveform <- test_dispersion(comp_ps1$distance, comp_ps1$metadata, "Waveform_Type", "PS1")
-bd_ps1_region <- test_dispersion(comp_ps1$distance, comp_ps1$metadata, "Region", "PS1")
-bd_ps1_sex <- test_dispersion(comp_ps1$distance, comp_ps1$metadata, "Sex", "PS1")
-bd_ps1_parasite <- test_dispersion(comp_ps1$distance, comp_ps1$metadata, "Parasite_status", "PS1")
-
-# Combine plots
-p_disp_ps1 <- (bd_ps1_waveform$plot | bd_ps1_region$plot) /
-              (bd_ps1_sex$plot | bd_ps1_parasite$plot) +
-  plot_annotation(title = "Primerset 1: Dispersion Tests (betadisper)")
-
-print(p_disp_ps1)
-
-# Primerset 2 - All factors
-cat("\nPRIMERSET 2:\n\n")
-bd_ps2_waveform <- test_dispersion(comp_ps2$distance, comp_ps2$metadata, "Waveform_Type", "PS2")
-bd_ps2_region <- test_dispersion(comp_ps2$distance, comp_ps2$metadata, "Region", "PS2")
-bd_ps2_sex <- test_dispersion(comp_ps2$distance, comp_ps2$metadata, "Sex", "PS2")
-bd_ps2_parasite <- test_dispersion(comp_ps2$distance, comp_ps2$metadata, "Parasite_status", "PS2")
-
-p_disp_ps2 <- (bd_ps2_waveform$plot | bd_ps2_region$plot) /
-              (bd_ps2_sex$plot | bd_ps2_parasite$plot) +
-  plot_annotation(title = "Primerset 2: Dispersion Tests (betadisper)")
-
-print(p_disp_ps2)
-```
-
-**Interpretation:** If betadisper tests are significant, PERMANOVA results may be driven by differences in dispersion (spread) rather than centroid location. In such cases, interpret PERMANOVA results with caution.
+**Summary:** PCoA visualizes the multivariate relationships between samples,
+colored and shaped by different factors to reveal patterns. Read it together with
+the dispersion tests in 4.3: where a factor's dispersion is heterogeneous, an
+apparent centroid separation here may partly reflect a difference in spread.
 
 ---
 
@@ -1413,22 +1430,18 @@ create_panel_c <- function(comp_ps1) {
 }
 
 # Panel D: PERMANOVA Effect Sizes (paired dot plot)
-create_panel_d <- function(perm_ps1_marginal, perm_ps2_marginal) {
-  # Extract R² and p-values from PERMANOVA results
-  ps1_df <- as.data.frame(perm_ps1_marginal)
-  ps1_df$Term <- rownames(ps1_df)
-
-  ps2_df <- as.data.frame(perm_ps2_marginal)
-  ps2_df$Term <- rownames(ps2_df)
-
+# Accepts the tidy family-grain marginal tables (perm_ps1_df / perm_ps2_df) built
+# in Section 4.2, which carry canonical term labels (region2 / Parasite).
+create_panel_d <- function(perm_ps1_df, perm_ps2_df) {
   # Create effects dataframes
-  effects_ps1 <- ps1_df %>%
-    filter(Term %in% c("Waveform_Type", "Region", "Sex", "Parasite_status", "body_size")) %>%
+  effects_ps1 <- perm_ps1_df %>%
+    filter(Term %in% c("Waveform_Type", "region2", "Sex", "Parasite", "body_size")) %>%
     select(Term, R2, `Pr(>F)`) %>%
     mutate(
       Factor = case_when(
         Term == "Waveform_Type" ~ "Waveform",
-        Term == "Parasite_status" ~ "Parasitism",
+        Term == "region2" ~ "Region",
+        Term == "Parasite" ~ "Parasitism",
         Term == "body_size" ~ "Body size",
         TRUE ~ Term
       ),
@@ -1437,13 +1450,14 @@ create_panel_d <- function(perm_ps1_marginal, perm_ps2_marginal) {
       Significant = P_value < 0.05
     )
 
-  effects_ps2 <- ps2_df %>%
-    filter(Term %in% c("Waveform_Type", "Region", "Sex", "Parasite_status", "body_size")) %>%
+  effects_ps2 <- perm_ps2_df %>%
+    filter(Term %in% c("Waveform_Type", "region2", "Sex", "Parasite", "body_size")) %>%
     select(Term, R2, `Pr(>F)`) %>%
     mutate(
       Factor = case_when(
         Term == "Waveform_Type" ~ "Waveform",
-        Term == "Parasite_status" ~ "Parasitism",
+        Term == "region2" ~ "Region",
+        Term == "Parasite" ~ "Parasitism",
         Term == "body_size" ~ "Body size",
         TRUE ~ Term
       ),
@@ -1501,7 +1515,7 @@ cat("=== GENERATING 4-PANEL PUBLICATION FIGURE ===\n\n")
 panelA <- create_panel_a(ps1_pk_family, ps2_pk_family)
 panelB <- create_panel_b(comp_ps1, comp_ps2)
 panelC <- create_panel_c(comp_ps1)
-panelD <- create_panel_d(perm_ps1_marginal, perm_ps2_marginal)
+panelD <- create_panel_d(perm_ps1_df, perm_ps2_df)
 
 # Assemble with patchwork
 fig_main <- (panelA | panelB) / (panelC | panelD) +
@@ -1516,18 +1530,18 @@ print(fig_main)
 
 # Save figure
 ggsave(
-  file.path(root, "output_data/07_Analysis/pk_dietary_variation_figure.pdf"),
+  file.path(stage_dir(STAGE), "figures", "pk_dietary_variation_figure.pdf"),
   fig_main,
   width = 7.5, height = 8.5, units = "in", dpi = 300
 )
 
 ggsave(
-  file.path(root, "output_data/07_Analysis/pk_dietary_variation_figure.png"),
+  file.path(stage_dir(STAGE), "figures", "pk_dietary_variation_figure.png"),
   fig_main,
   width = 7.5, height = 8.5, units = "in", dpi = 300
 )
 
-cat("Figure saved to output_data/07_Analysis/\n")
+cat("Figure saved to", file.path(stage_dir(STAGE), "figures"), "\n")
 ```
 
 ## 5.3 Supplemental Figure: PS2 PCoA
@@ -1549,8 +1563,8 @@ pcoa_df_ps2 <- data.frame(
 # Get PERMANOVA stats for annotation
 waveform_r2_ps2 <- perm_ps2_df[perm_ps2_df$Term == "Waveform_Type", "R2"]
 waveform_p_ps2 <- perm_ps2_df[perm_ps2_df$Term == "Waveform_Type", "Pr(>F)"]
-region_r2_ps2 <- perm_ps2_df[perm_ps2_df$Term == "Region", "R2"]
-region_p_ps2 <- perm_ps2_df[perm_ps2_df$Term == "Region", "Pr(>F)"]
+region_r2_ps2 <- perm_ps2_df[perm_ps2_df$Term == "region2", "R2"]
+region_p_ps2 <- perm_ps2_df[perm_ps2_df$Term == "region2", "Pr(>F)"]
 
 fig_supp <- ggplot(pcoa_df_ps2, aes(x = PC1, y = PC2,
                     color = Waveform, shape = Region)) +
@@ -1578,13 +1592,13 @@ print(fig_supp)
 
 # Save supplemental figure
 ggsave(
-  file.path(root, "output_data/07_Analysis/pk_dietary_variation_ps2_pcoa.pdf"),
+  file.path(stage_dir(STAGE), "figures", "pk_dietary_variation_ps2_pcoa.pdf"),
   fig_supp,
   width = 6, height = 5, units = "in", dpi = 300
 )
 
 ggsave(
-  file.path(root, "output_data/07_Analysis/pk_dietary_variation_ps2_pcoa.png"),
+  file.path(stage_dir(STAGE), "figures", "pk_dietary_variation_ps2_pcoa.png"),
   fig_supp,
   width = 6, height = 5, units = "in", dpi = 300
 )
@@ -1637,32 +1651,27 @@ summarize_results(perm_ps2_df, "PRIMERSET 2")
 
 ## 6.1 Key Findings
 
-**Question 1: Does Waveform have an independent effect after controlling for confounders?**
+**Question 1: Does waveform separate from diet at the fish level, independently of the other covariates?**
 
-Marginal (Type III) tests show Waveform's unique contribution after accounting for:
-
-- Geography (Region)
-- Sexual dimorphism (Sex)
-- Body size (body_size)
-- Health status (Parasite_status)
+Marginal (Type III) tests show waveform's unique contribution (family grain, core
+creeks) after accounting for region, sex, body size, and parasitism:
 
 Primerset 1 Waveform marginal R² = `r sprintf("%.4f", perm_ps1_df[perm_ps1_df$Term == "Waveform_Type", "R2"])`, p = `r sprintf("%.4f", perm_ps1_df[perm_ps1_df$Term == "Waveform_Type", "Pr(>F)"])`
 
 Primerset 2 Waveform marginal R² = `r sprintf("%.4f", perm_ps2_df[perm_ps2_df$Term == "Waveform_Type", "R2"])`, p = `r sprintf("%.4f", perm_ps2_df[perm_ps2_df$Term == "Waveform_Type", "Pr(>F)"])`
 
-**Question 2: How much variance is uniquely explained by Waveform vs. Region vs. Individual factors?**
+This is a **descriptive, fish-level** statement. Per Sections 4.1 and 4.4, "independent of region" is not "deconfounded from creek": waveform is assigned one-to-one with creek, so no fish-level marginal model can separate the two.
 
-Three-way variance partitioning (Primerset 1):
+**Question 2: Does the waveform contrast survive at the honest unit of inference?**
 
-- Pure Region: `r sprintf("%.1f%%", max(0, vp_3way_ps1_frac$Adj.R.square[1]) * 100)`
-- Pure Waveform: `r sprintf("%.1f%%", max(0, vp_3way_ps1_frac$Adj.R.square[2]) * 100)`
-- Pure Individual: `r sprintf("%.1f%%", max(0, vp_3way_ps1_frac$Adj.R.square[3]) * 100)`
-
-Three-way variance partitioning (Primerset 2):
-
-- Pure Region: `r sprintf("%.1f%%", max(0, vp_3way_ps2_frac$Adj.R.square[1]) * 100)`
-- Pure Waveform: `r sprintf("%.1f%%", max(0, vp_3way_ps2_frac$Adj.R.square[2]) * 100)`
-- Pure Individual: `r sprintf("%.1f%%", max(0, vp_3way_ps2_frac$Adj.R.square[3]) * 100)`
+No — and it cannot, given the design. The creek-level exact site-permutation test
+(4.4) has a floor p-value of ≈0.167 with four creeks, so significance at 0.05 is
+unattainable *regardless of the biology*. That floor is the ceiling on the
+inferential claim; the fish-level effect above is real but describes covariation,
+not a demonstrated causal role for waveform. The `varpart` decomposition that
+previously appeared here has been withdrawn (see Section 4, "A note on variance
+partitioning"): "pure waveform X%, shared ≈0%" restates the crossed-design
+orthogonality, not robustness to the creek confound.
 
 ## 6.2 Biological Interpretation
 
@@ -1675,16 +1684,11 @@ The comprehensive PERMANOVA model allows us to test whether EOD waveform type as
 3. **Body size:** Larger fish may consume different prey
 4. **Parasitism:** Parasites may affect foraging efficiency or prey choice
 
-**Evidence for waveform effect:**
+**Evidence for a waveform effect, and its ceiling:**
 
-- If Waveform shows significant marginal effect → independent dietary niche partitioning
-- If Waveform effect is non-significant → dietary differences explained by confounders
-- Marginal tests assess independent contribution of each factor in the additive model
-
-**Variance partitioning insights:**
-
-- **Two-way partition:** Shows whether dietary variation is primarily driven by ecological context (geography + waveform) vs. individual phenotype (sex, size, health)
-- **Three-way partition:** Decomposes ecological variance to distinguish geographic from waveform-specific effects
+- A significant marginal effect at the fish level (4.2) shows diet *covaries* with waveform, independently of the other model terms
+- It does **not** establish waveform-driven niche partitioning: waveform is confounded with creek by construction (4.1), and the creek-level test (4.4) cannot reject the null at the honest unit of inference
+- Any heterogeneous-dispersion flag (4.3) further means the marginal term is, in part, a difference in dietary *consistency* rather than a pure difference in *what* is eaten
 
 **Primer set concordance:**
 
@@ -1698,18 +1702,18 @@ The comprehensive PERMANOVA model allows us to test whether EOD waveform type as
 
 This comprehensive analysis provides a complete assessment of factors influencing dietary variation in *Paramormyrops kingsleyae*. By including both ecological (Region, Waveform) and individual (Sex, body_size, Parasitism) factors in a single additive model with marginal tests, we can:
 
-1. **Identify significant predictors** of diet composition
+1. **Identify significant predictors** of diet composition at the fish level
 2. **Rank effect sizes** to determine relative importance
 3. **Test independent contributions** of each factor while controlling for others
-4. **Partition variance** to quantify unique vs. shared contributions
-5. **Assess robustness** across two independent primer sets
+4. **Bound the inferential claim** with a creek-level exact test at the honest unit
+5. **Assess robustness** across two independent primer sets and two grains
 
 **Key methodological strengths:**
 
 - Marginal (Type III) tests appropriate for confounded factors
 - Additive model assesses independent contribution of each factor
-- Variance partitioning provides complementary perspective
-- betadisper diagnostics validate PERMANOVA assumptions
+- Creek-level exact site-permutation test reports the attainable inferential floor
+- betadisper diagnostics distinguish centroid shifts from dispersion effects
 - Complete case analysis ensures all factors tested on same samples
 - Includes all life stages (juveniles, males, females) for maximum power
 - Dual primer validation increases confidence in findings
@@ -1734,5 +1738,7 @@ This comprehensive analysis provides a complete assessment of factors influencin
 # Session Info
 
 ```{r session-info}
+write_session_info(STAGE)
+close_log()
 sessionInfo()
 ```

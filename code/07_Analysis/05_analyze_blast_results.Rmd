@@ -57,8 +57,20 @@ for (ps in c("ps1", "ps2")) {
         next
     }
 
-    # Read BLAST summary
-    blast_res <- read_tsv(summary_file, show_col_types = FALSE)
+    # Read BLAST summary. The summary is the 9-column table emitted by
+    # 05_blast_unassigned_submit.sb (awk header: ASV/Reads/Top_Hit_Species/...);
+    # some runs write it WITHOUT the header row, so supply the known column names
+    # explicitly and drop a header row if one happens to be present.
+    blast_cols <- c("ASV", "Reads", "Top_Hit_Species", "Top_Hit_Common",
+                    "Percent_Identity", "E_value", "Bit_Score",
+                    "Alignment_Length", "Top_Hit_Title")
+    blast_res <- read_tsv(summary_file, show_col_types = FALSE,
+                          col_names = blast_cols, col_types = cols(.default = "c"))
+    blast_res <- blast_res %>%
+        dplyr::filter(ASV != "ASV") %>%                       # drop header row if present
+        mutate(across(c(Reads, Percent_Identity, E_value, Bit_Score,
+                        Alignment_Length),
+                      ~ suppressWarnings(as.numeric(.))))
 
     # Read metadata
     if (file.exists(metadata_file)) {

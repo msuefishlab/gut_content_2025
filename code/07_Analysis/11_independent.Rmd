@@ -1,0 +1,84 @@
+---
+title: "Stage 11 — Independent Findings (parasite prevalence; reference-database performance)"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    df_print: paged
+    theme: flatly
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+root <- rprojroot::find_root(".git/index")
+suppressWarnings(suppressMessages(source(file.path(root, "code/07_Analysis/core_setup.R"))))
+suppressPackageStartupMessages({library(dplyr); library(tidyr)})
+STAGE <- "11_independent"
+```
+
+# What this stage answers, and what it cannot show
+
+> *"Any finding that does not depend on the waveform contrast (e.g. parasite
+> prevalence and identification; reference-database performance) is **unaffected by
+> everything above** and requires no rerun. Confirm only that the underlying counts
+> match the corrected metadata."* — analysis_plan_v2.md, Stage 11
+
+These quantities are **independent of the BP/TP waveform contrast** and of the
+positivity violation that governs the diet analyses. They are reported here only to
+confirm the counts are consistent with the reconciled canonical metadata
+(`_reconcile_metadata.R`), not to make any claim about waveform. This section makes
+**no causal or sensory-partitioning claim** — it is a bookkeeping cross-check plus a
+pointer to the reference-database diagnostics.
+
+```{r prevalence}
+meta <- load_canonical_meta()
+pk <- meta %>% filter(is_pk)
+overall <- pk %>% summarize(n = n(),
+                            infected = sum(Parasite == 1, na.rm = TRUE),
+                            prevalence = round(mean(Parasite == 1, na.rm = TRUE), 3))
+by_creek <- pk %>% filter(role %in% c("core", "outlier")) %>%
+  group_by(region2, creek, Waveform_Type) %>%
+  summarize(n = n(), infected = sum(Parasite == 1, na.rm = TRUE),
+            prevalence = round(mean(Parasite == 1, na.rm = TRUE), 3), .groups = "drop")
+allsp <- meta %>% summarize(n = n(), infected = sum(Parasite == 1, na.rm = TRUE))
+
+write_table(as.data.frame(overall), STAGE, "parasite_prevalence_overall.csv")
+write_table(as.data.frame(by_creek), STAGE, "parasite_prevalence_by_creek.csv")
+tag_finding(STAGE, "11-parasite", "verified-by-execution",
+            sprintf("Parasite prevalence (canonical): all fish %d/%d infected; P. kingsleyae %d/%d (%.1f%%). Independent of the waveform contrast.",
+                    allsp$infected, allsp$n, overall$infected, overall$n,
+                    100 * overall$prevalence))
+```
+
+## Parasite prevalence in *P. kingsleyae* (canonical metadata)
+
+```{r prevalence-tables}
+knitr::kable(overall, caption = "Overall P. kingsleyae parasite prevalence.")
+knitr::kable(by_creek, caption = "Parasite prevalence by creek x waveform (core + outlier). Reported for bookkeeping; NOT interpreted as a waveform effect.")
+```
+
+Prevalence is shown per creek only to confirm the counts match the corrected
+metadata. Because waveform is nested within creek (the positivity violation, I.2),
+any apparent waveform association here is confounded exactly as the diet contrasts
+are — it is **not** an independent line of evidence and must not be read as one.
+
+## Reference-database performance (pointer)
+
+```{r refdb}
+refdb <- file.path(root, "output_data", "04_Reference_Database")
+tag_finding(STAGE, "11-refdb", "verified-by-static-reading",
+            sprintf("Reference-database performance (assignment rates, local-barcode contribution, BLAST of unassigned ASVs) is produced by steps 04-06 and the diagnostics/ 04_/05_ reports; unaffected by the waveform contrast. RefDB dir present: %s.",
+                    dir.exists(refdb)))
+write_session_info(STAGE)
+```
+
+Reference-database performance — assignment rates, local-barcode contribution, and
+the BLAST characterization of unassigned ASVs — is produced by steps 04–06 and the
+`diagnostics/04_local_barcode_contribution.Rmd` and BLAST (`05_*`) reports. It is
+independent of the waveform contrast and is not re-run here. **Note:** the
+reference-database *contamination* audit (near-identical barcodes spanning distant
+insect orders, centered on the Caenidae vials) is a prerequisite for the Caenidae
+sole-coverage claim and is tracked in `diagnostics/04_local_barcode_contribution.Rmd`.

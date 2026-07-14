@@ -5,10 +5,15 @@ date: "`r format(Sys.Date(), '%B %d, %Y')`"
 output:
   word_document:
     reference_docx: null
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
 ---
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, fig.width = 7)
+
+# Resolve paths from the repository root so the report knits regardless of the
+# working directory (relative "../input_data" paths broke after the migration).
+root <- rprojroot::find_root(".git/index")
 
 library(dplyr)
 library(readr)
@@ -26,7 +31,7 @@ set_flextable_defaults(
 # Read sample-to-fish mapping files for both primer sets
 # Skip the #q2:types row (comment = "#")
 ps1_samples <- read_tsv(
-  "../input_data/metadata/primerset1_sample_to_fish.tsv",
+  file.path(root, "input_data/metadata/primerset1_sample_to_fish.tsv"),
   comment = "#",
   show_col_types = FALSE
 ) %>%
@@ -34,7 +39,7 @@ ps1_samples <- read_tsv(
   mutate(Primer_Set = "PS1")
 
 ps2_samples <- read_tsv(
-  "../input_data/metadata/primerset2_sample_to_fish.tsv",
+  file.path(root, "input_data/metadata/primerset2_sample_to_fish.tsv"),
   comment = "#",
   show_col_types = FALSE
 ) %>%
@@ -46,7 +51,7 @@ all_samples <- bind_rows(ps1_samples, ps2_samples)
 
 # Read fish metadata (also skip #q2:types row)
 fish_metadata <- read_tsv(
-  "../input_data/metadata/fish_id_metadata.tsv",
+  file.path(root, "input_data/metadata/fish_id_metadata.tsv"),
   comment = "#",
   show_col_types = FALSE
 )

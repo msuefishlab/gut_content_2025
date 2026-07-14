@@ -1,0 +1,591 @@
+---
+title: "Cross-Region Enrichment Reproducibility of the Waveform–Diet Signal (Paramormyrops kingsleyae)"
+subtitle: "DIRECT TEST 2 — does the waveform signal reproduce across two independent prey communities?"
+author: "Gorsuch, Picq, Gallant"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    latex_engine: xelatex
+    keep_tex: false
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+knit: (function(inputFile, encoding) { root <- rprojroot::find_root(".git/index"); rmarkdown::render(inputFile, encoding = encoding, output_dir = file.path(root, "output_data/07_Analysis")) })
+header-includes:
+- \usepackage{longtable}
+- \usepackage{booktabs}
+- \usepackage{float}
+- \usepackage{array}
+- \usepackage{pdflscape}
+---
+
+```{r setup, include=FALSE}
+# Configure knitr
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 7,
+  fig.height = 4.5,
+  dpi = 300
+)
+
+# Set root path and source core setup (builds the shared rarefied, unfiltered,
+# canonical-metadata objects ps1/ps2 and the object-layer helpers used below).
+root <- rprojroot::find_root(".git/index")
+source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+# ---- pre-registered run constants (analysis_plan_v2 Part II) ----------------
+# DEV switches the whole document between a fast development pass and the final
+# publication pass. All resampling budgets key off it.
+DEV      <- FALSE
+NPERM    <- if (DEV) 999 else 9999    # SIMPER permutations (descriptive only)
+B_ENRICH <- if (DEV) 999 else 2000    # stratified bootstrap on the enrichment rho
+B_DESEQ  <- if (DEV) 999 else 5000    # sign-concordance permutation null (DESeq2)
+EPS      <- 1e-6                       # fixed enrichment pseudocount (robust to value)
+
+suppressPackageStartupMessages({ library(vegan); library(dplyr); library(tidyr) })
+STAGE <- "enrichment"                  # stage_dir()/write_table()/tag_finding() target
+```
+
+# Overview
+
+**The direct test.** The comprehensive additive model in
+`04_population_contrast.Rmd` reports at most a *marginal* Waveform
+effect on *Paramormyrops kingsleyae* diet after adjusting for region, sex, body
+size, and parasitism. It cannot go further on its own, because waveform is
+perfectly nested in site: within each region, BP and TP fish never share a
+creek. A single BP-vs-TP comparison is therefore confounded with a single-creek
+difference. This document runs the one in-sample analysis that the confound
+cannot manufacture.
+
+**The logic.** There are **two independent regions — North and South — each
+containing both morphs, in different creeks** (a clean 2×2: one BP creek and one
+TP creek per region). If waveform genuinely structures diet, then the **same
+prey families should be enriched in the same morph, in the same direction, in
+both regions** — two independent prey communities, two independent chances to
+show the same pattern. **Reproducibility across regions, not any single
+p-value, is the test.** And crucially: **this test never touches the
+environmental data at all** — it is availability-free by construction, which is
+precisely why it is the right instrument. A single-site confound would have to
+align with waveform *identically in two independent prey communities* to fake a
+positive result.
+
+**What was retired.** The per-region `adonis2(diet ~ Waveform_Type)` and the
+nested `adonis2(diet ~ Region + Region:Waveform_Type)` models that earlier drafts
+placed here have been **removed from the manuscript pipeline**. Each region
+holds exactly one BP creek and one TP creek, so those tests carry *zero residual
+creek-level degrees of freedom* — they are aliased with creek by construction and
+estimate exactly what a `~ creek` model estimates (PIPELINE_DIFF §3B/§7B). They
+return significant p-values and *look like* within-region confirmation while
+being nothing of the kind. The code is preserved, tagged RETIRE, in
+`code/07_Analysis/exploratory/09_within_region_creek_contrast.R`; it is a creek
+contrast shown for completeness, never within-region replication.
+
+**Design of what remains.** A purely compositional test on the gut data, at
+Family resolution, computed on `subset_pk_core()` (the four core creeks) using
+the canonical `region2` label. The enrichment scatter is read against a *y = x*
+guide, the correlation is bootstrapped, and per-family effects are re-estimated
+with an overdispersion-aware GLM (DESeq2). Two pre-specified prevalence floors
+are reported; **if the correlation changes sign or significance across floors,
+that instability IS the result** (Rule 2) — the floor is not selected after
+seeing the answers.
+
+---
+
+# 1. The 2×2 Design and Enrichment Objects
+
+The design is a clean 2×2 — one BP creek and one TP creek per region, taken
+directly from the canonical `region2`/`creek` metadata (no inline site
+redefinition):
+
+| Region | BP creek       | TP creek       |
+|--------|----------------|----------------|
+| North  | Mengono Creek  | Iboundji Creek |
+| South  | Bambomo Creek  | Ipassa Creek   |
+
+Every *P. kingsleyae* in a core creek with a non-missing waveform is kept (no
+sex/size/parasite filtering); the family relative-abundance matrix is recomputed
+on this subset.
+
+```{r design-setup}
+cat("=== 2x2 CROSS-REGION ENRICHMENT SETUP ===\n\n")
+
+# Clean 2x2 subset from the shared rarefied object. subset_pk_core() = the four
+# core creeks; region2 is the canonical GPS-derived region (North/South). Keep
+# only fish with a non-missing BP/TP waveform; recompute everything on the subset.
+prep_2x2 <- function(ps) {
+  psc <- subset_pk_core(ps)
+  md  <- as(sample_data(psc), "data.frame")
+  md$Waveform_Type <- as.character(md$Waveform_Type)
+  keep <- !is.na(md$region2) & md$region2 %in% c("North", "South") &
+          !is.na(md$Waveform_Type) & md$Waveform_Type %in% c("BP", "TP")
+  psc <- prune_samples(rownames(md)[keep], psc)
+  psc <- prune_taxa(taxa_sums(psc) > 0, psc)
+  sd  <- as(sample_data(psc), "data.frame")
+  sd$region2       <- factor(sd$region2, levels = c("North", "South"))
+  sd$Waveform_Type <- factor(sd$Waveform_Type, levels = c("BP", "TP"))
+  sd$SampleID      <- rownames(sd)
+  sample_data(psc) <- sample_data(sd)
+  list(ps = psc, meta = sd)
+}
+
+# samples x Family relative-abundance matrix (row-aligned to P$meta), via the
+# canonical family_count_matrix() helper (ASVs lacking a Family dropped, cleaned
+# duplicate names merged), converted to within-fish proportions.
+rel_matrix <- function(P) {
+  fmat <- family_count_matrix(P$ps)
+  fmat <- fmat[P$meta$SampleID, , drop = FALSE]
+  rel  <- sweep(fmat, 1, rowSums(fmat), "/")
+  rel[!is.finite(rel)] <- 0
+  rel
+}
+
+wr1 <- prep_2x2(ps1)
+wr2 <- prep_2x2(ps2)
+
+show_design <- function(P, nm) {
+  cat("\n", nm, " (n = ", nrow(P$meta), " fish, ", ntaxa(P$ps), " ASVs)\n", sep = "")
+  cat("Creek x Waveform (each core creek is a single column):\n")
+  print(table(P$meta$creek, P$meta$Waveform_Type))
+  cat("Region x Waveform (realized cell sizes):\n")
+  print(table(P$meta$region2, P$meta$Waveform_Type))
+}
+show_design(wr1, "PRIMERSET 1")
+show_design(wr2, "PRIMERSET 2")
+```
+
+---
+
+# 2. SIMPER Direction (descriptive)
+
+For each region, the top families driving BP-vs-TP dissimilarity, with the
+**direction** (mean relative abundance in BP vs TP — which waveform each family
+is enriched in). This is a **descriptive/exploratory** read: if the signal were
+a genuine waveform axis, the *enriched-in* labels for shared families should
+agree between North and South. It sets up, but does not stand in for, the
+cross-region correlation in §3.
+
+```{r simper-direction}
+simper_direction <- function(P, top_n = 8) {
+  fmat_all <- family_count_matrix(P$ps)
+  out <- list()
+  for (rg in c("North", "South")) {
+    md  <- P$meta[P$meta$region2 == rg, ]
+    mat <- fmat_all[md$SampleID, , drop = FALSE]
+    mat <- mat[, colSums(mat) > 0, drop = FALSE]
+    rel <- sweep(mat, 1, rowSums(mat), "/")
+    sim <- simper(mat, group = md$Waveform_Type, permutations = NPERM)
+    ss  <- summary(sim)[[1]]; ss$Family <- rownames(ss)
+    mBP <- colMeans(rel[md$Waveform_Type == "BP", , drop = FALSE])
+    mTP <- colMeans(rel[md$Waveform_Type == "TP", , drop = FALSE])
+    ss$mean_BP <- mBP[ss$Family]; ss$mean_TP <- mTP[ss$Family]
+    ss$Enriched_in <- ifelse(ss$mean_TP >= ss$mean_BP, "TP", "BP")
+    ss$Contribution_pct <- 100 * ss$average / sim[[1]]$overall
+    tbl <- head(ss[, c("Family", "Contribution_pct", "mean_BP", "mean_TP", "Enriched_in")], top_n)
+    rownames(tbl) <- NULL
+    out[[rg]] <- tbl
+  }
+  out
+}
+
+print_simper_dir <- function(P, nm) {
+  sd_list <- simper_direction(P)
+  for (rg in c("North", "South")) {
+    print(kable(sd_list[[rg]], digits = 4, booktabs = TRUE,
+      caption = paste0(nm, " — ", rg,
+                       ": top families driving BP vs TP (direction = enriched-in)"),
+      col.names = c("Family", "Contribution (%)", "Mean rel. BP", "Mean rel. TP", "Enriched in")) %>%
+      kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE, font_size = 9))
+  }
+  invisible(sd_list)
+}
+
+cat("=== SIMPER DIRECTION TABLES (descriptive) ===\n")
+simp_dir_ps1 <- print_simper_dir(wr1, "PRIMERSET 1")
+simp_dir_ps2 <- print_simper_dir(wr2, "PRIMERSET 2")
+```
+
+---
+
+# 3. Cross-Region Enrichment Consistency (PRIMARY TEST)
+
+In each region compute a per-family enrichment score
+$\log_2\!\big((\overline{\text{rel}}_{TP} + \epsilon)/(\overline{\text{rel}}_{BP} + \epsilon)\big)$
+(positive = TP-enriched), then Spearman-correlate the North and South enrichment
+vectors across the families shared by both. A **positive, significant**
+correlation with a CI excluding zero means the same families distinguish BP/TP
+the same way in two independent prey communities — the strongest affirmative
+evidence the in-sample data can produce. A null or negative correlation means
+the effect is region/site-specific.
+
+**Two prevalence floors, both pre-specified (analysis_plan_v2 §8.3):**
+
+- **strict — PRIMARY:** a family must be present (count > 0) in **all four**
+  region × waveform cells. This is the honest "well-estimated everywhere" set.
+- **permissive — pre-specified second:** a family must be present in **each
+  region** (waveforms pooled).
+
+Both are reported. **The choice of floor is a researcher degree of freedom: if
+the correlation changes sign or significance across the two floors, that
+instability IS the result** (Rule 2) — the lever is then underpowered and
+diagnostic of nothing, and no floor is selected after seeing the answers.
+
+```{r enrichment-core, fig.width=7, fig.height=6}
+set.seed(123)  # reproducible stratified bootstrap
+
+# per-region enrichment vector (log2 TP/BP) over a fixed family keep-set
+enrich_vec <- function(M, md, region, families) {
+  idx <- which(md$region2 == region)
+  tp  <- idx[md$Waveform_Type[idx] == "TP"]
+  bp  <- idx[md$Waveform_Type[idx] == "BP"]
+  mtp <- colMeans(M[tp, families, drop = FALSE])
+  mbp <- colMeans(M[bp, families, drop = FALSE])
+  log2((mtp + EPS) / (mbp + EPS))
+}
+
+# --- the two pre-specified prevalence floors (cell-presence, not fish-fraction) ---
+keep_strict <- function(M, md) {              # present in all 4 region x waveform cells
+  cells <- interaction(md$region2, md$Waveform_Type, drop = TRUE)
+  pres  <- sapply(levels(cells), function(cl) colSums(M[cells == cl, , drop = FALSE] > 0) > 0)
+  colnames(M)[rowSums(pres) == ncol(pres)]
+}
+keep_permissive <- function(M, md) {          # present in each region (waveforms pooled)
+  presN <- colSums(M[md$region2 == "North", , drop = FALSE] > 0) > 0
+  presS <- colSums(M[md$region2 == "South", , drop = FALSE] > 0) > 0
+  colnames(M)[presN & presS]
+}
+
+# one primer set x one floor: Spearman rho, p, stratified-bootstrap 95% CI, scatter
+crossregion_enrich <- function(P, floor_name, nm, B = B_ENRICH) {
+  M  <- rel_matrix(P); md <- P$meta
+  fams <- if (floor_name == "strict") keep_strict(M, md) else keep_permissive(M, md)
+  if (length(fams) < 4) {
+    cat(sprintf("%s [%s floor]: only %d shared families — skipped.\n", nm, floor_name, length(fams)))
+    return(list(floor = floor_name, n = length(fams), rho = NA_real_, p = NA_real_,
+                ci_lo = NA_real_, ci_hi = NA_real_, ci_excl0 = NA, boot = numeric(0),
+                data = data.frame()))
+  }
+  eN <- enrich_vec(M, md, "North", fams)
+  eS <- enrich_vec(M, md, "South", fams)
+  ct <- suppressWarnings(cor.test(eN, eS, method = "spearman"))
+  rho <- unname(ct$estimate); pval <- ct$p.value
+
+  # stratified bootstrap: resample fish WITH replacement within each region x waveform cell
+  cells <- interaction(md$region2, md$Waveform_Type, drop = TRUE)
+  boot <- replicate(B, {
+    bidx <- unlist(lapply(levels(cells), function(cl) {
+      ii <- which(cells == cl); sample(ii, length(ii), replace = TRUE) }))
+    Mb <- M[bidx, , drop = FALSE]; mdb <- md[bidx, ]
+    eNb <- enrich_vec(Mb, mdb, "North", fams)
+    eSb <- enrich_vec(Mb, mdb, "South", fams)
+    suppressWarnings(cor(eNb, eSb, method = "spearman"))
+  })
+  boot <- boot[is.finite(boot)]
+  ci <- quantile(boot, c(.025, .975), na.rm = TRUE)
+
+  cat(sprintf("%s [%s floor]: n_shared = %d, Spearman rho = %.3f, p = %.4f, 95%% CI [%.3f, %.3f]\n",
+              nm, floor_name, length(fams), rho, pval, ci[1], ci[2]))
+
+  df <- data.frame(Family = fams, North = eN, South = eS)
+  df$mag <- pmax(abs(df$North), abs(df$South))
+  df$lab <- ifelse(rank(-df$mag) <= 12, df$Family, "")
+  lim <- max(abs(c(df$North, df$South))) * 1.05
+  p <- ggplot(df, aes(North, South)) +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey50") +
+    geom_hline(yintercept = 0, color = "grey85") + geom_vline(xintercept = 0, color = "grey85") +
+    geom_point(color = "#0072B2", alpha = 0.75, size = 2) +
+    geom_text(aes(label = lab), size = 2.6, vjust = -0.6, check_overlap = TRUE) +
+    coord_equal(xlim = c(-lim, lim), ylim = c(-lim, lim)) +
+    labs(title = paste0(nm, " — ", floor_name, " floor: cross-region BP/TP enrichment"),
+         subtitle = sprintf("Spearman rho = %.2f, p = %.3f, 95%% CI [%.2f, %.2f], %d shared families (TP-enriched = positive)",
+                            rho, pval, ci[1], ci[2], nrow(df)),
+         x = "North enrichment  log2(TP/BP)", y = "South enrichment  log2(TP/BP)")
+  list(floor = floor_name, n = length(fams), rho = rho, p = pval,
+       ci_lo = unname(ci[1]), ci_hi = unname(ci[2]),
+       ci_excl0 = (ci[1] > 0 | ci[2] < 0), boot = boot, data = df, plot = p)
+}
+
+cat("=== CROSS-REGION ENRICHMENT CONSISTENCY (Family level, two floors) ===\n\n")
+enr1s <- crossregion_enrich(wr1, "strict",     "PRIMERSET 1")
+enr1p <- crossregion_enrich(wr1, "permissive", "PRIMERSET 1")
+enr2s <- crossregion_enrich(wr2, "strict",     "PRIMERSET 2")
+enr2p <- crossregion_enrich(wr2, "permissive", "PRIMERSET 2")
+
+print(enr1s$plot); print(enr1p$plot)
+print(enr2s$plot); print(enr2p$plot)
+```
+
+## 3.1 Reproducibility table and sign-flip check
+
+```{r enrichment-table}
+enr_list <- list(`PS1 strict` = enr1s, `PS1 permissive` = enr1p,
+                 `PS2 strict` = enr2s, `PS2 permissive` = enr2p)
+res_tab <- do.call(rbind, lapply(names(enr_list), function(k) {
+  e <- enr_list[[k]]
+  data.frame(primerset = sub(" .*", "", k), floor = e$floor, n_shared = e$n,
+             spearman_rho = round(e$rho, 4), p = round(e$p, 4),
+             ci_lo = round(e$ci_lo, 3), ci_hi = round(e$ci_hi, 3),
+             ci_excludes_zero = e$ci_excl0)
+}))
+rownames(res_tab) <- NULL
+
+print(kable(res_tab, digits = 3, booktabs = TRUE, row.names = FALSE,
+  caption = "Cross-region enrichment reproducibility: Spearman rho with stratified-bootstrap 95% CI, at both pre-specified prevalence floors. Positive with CI excluding zero in BOTH primer sets = strongest affirmative evidence; a sign flip across floors is itself the result (Rule 2).",
+  col.names = c("Primer set", "Floor", "n shared", "Spearman rho", "p", "CI 2.5%", "CI 97.5%", "CI excl. 0")) %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE, font_size = 9))
+
+# --- decision-rule read-outs (pre-specified) ---
+sign_flip_ps <- sapply(split(res_tab, res_tab$primerset), function(d)
+  length(unique(sign(d$spearman_rho[is.finite(d$spearman_rho)]))) > 1)
+sign_flip  <- any(sign_flip_ps)
+both_pos_ci <- all(res_tab$spearman_rho > 0 & res_tab$ci_excludes_zero, na.rm = TRUE)
+
+cat(sprintf("\nSign flip across floors within a primer set: PS1 = %s, PS2 = %s (any = %s)\n",
+            sign_flip_ps["PS1"], sign_flip_ps["PS2"], sign_flip))
+cat(sprintf("Positive with CI excluding zero in ALL primer-set x floor cells: %s\n", both_pos_ci))
+```
+
+---
+
+# 4. Precision-Weighted Cross-Region Agreement (DESeq2)
+
+The mean-relative-abundance log2 ratio in §3 carries no measure of precision, so
+an imprecise low-count family counts as much as a well-estimated one. Here the
+per-family BP-vs-TP effect is re-estimated with a **negative-binomial GLM
+(DESeq2), fit separately within each region** (design `~ Waveform_Type`),
+yielding a log2 fold change (TP vs BP; positive = TP-enriched, matching §3)
+**and its standard error**. Cross-region agreement is a precision-weighted
+correlation (weight $w = 1/(SE_N^2 + SE_S^2)$) of the North and South effect
+sizes plus a precision-weighted sign-concordance, with a family-pairing
+permutation null.
+
+**Size-factor hazard, fixed (PIPELINE_DIFF §3A).** The earlier draft set
+`sizeFactors(dds) <- 1`, which is valid **only** on a perfectly flat library-size
+matrix. Collapsing to Family (dropping the unassigned fraction) already breaks
+flatness, and any downstream ASV floor would break it further — so
+`sizeFactors = 1` is silently invalid and yields wrong LFCs. **Primary here uses
+`estimateSizeFactors(dds, type = "poscounts")`, which is robust to filtering; the
+old flat `sizeFactors = 1` assumption is retained only as a cross-check** to show
+the conclusion does not hinge on the fix.
+
+```{r deseq-agreement, fig.width=8, fig.height=5}
+suppressPackageStartupMessages(library(DESeq2))
+set.seed(123)
+
+# per-region NB-GLM LFC + SE. sf = "poscounts" (PRIMARY, robust to non-flat
+# matrices) or "one" (OLD flat sizeFactors = 1 assumption; cross-check only).
+region_lfc <- function(P, region, sf = c("poscounts", "one")) {
+  sf   <- match.arg(sf)
+  fmat <- family_count_matrix(P$ps)
+  md   <- P$meta[P$meta$region2 == region, ]
+  ids  <- intersect(rownames(fmat), md$SampleID)
+  mat  <- t(fmat[ids, , drop = FALSE]); storage.mode(mat) <- "integer"
+  mat  <- mat[rowSums(mat) > 0, , drop = FALSE]
+  cd   <- data.frame(Waveform_Type = factor(md$Waveform_Type[match(ids, md$SampleID)],
+                                            levels = c("BP", "TP")), row.names = ids)
+  dds  <- suppressMessages(DESeqDataSetFromMatrix(mat, colData = cd, design = ~ Waveform_Type))
+  if (sf == "poscounts") dds <- estimateSizeFactors(dds, type = "poscounts")
+  else sizeFactors(dds) <- rep(1, ncol(dds))
+  dds  <- tryCatch(suppressMessages(DESeq(dds, quiet = TRUE, fitType = "parametric")),
+                   error = function(e) suppressMessages(DESeq(dds, quiet = TRUE, fitType = "mean")))
+  res  <- as.data.frame(results(dds, contrast = c("Waveform_Type", "TP", "BP")))
+  out  <- data.frame(Family = rownames(res), lfc = res$log2FoldChange, se = res$lfcSE)
+  out[is.finite(out$lfc) & is.finite(out$se) & out$se > 0, ]
+}
+
+weighted_cor <- function(x, y, w) cov.wt(cbind(x, y), wt = w, cor = TRUE)$cor[1, 2]
+
+deseq_agreement <- function(P, nm, sf = "poscounts", B = B_DESEQ, make_plot = TRUE) {
+  N <- region_lfc(P, "North", sf); S <- region_lfc(P, "South", sf)
+  m <- merge(N, S, by = "Family", suffixes = c("_N", "_S"))
+  m$w <- 1 / (m$se_N^2 + m$se_S^2)
+  r_obs    <- weighted_cor(m$lfc_N, m$lfc_S, m$w)
+  conc_obs <- sum(m$w[sign(m$lfc_N) == sign(m$lfc_S)]) / sum(m$w)
+  r_perm <- numeric(B); c_perm <- numeric(B)
+  for (b in seq_len(B)) {
+    p <- sample(nrow(m))
+    r_perm[b] <- weighted_cor(m$lfc_N, m$lfc_S[p], m$w)
+    c_perm[b] <- sum(m$w[sign(m$lfc_N) == sign(m$lfc_S[p])]) / sum(m$w)
+  }
+  p_r <- (1 + sum(abs(r_perm) >= abs(r_obs))) / (B + 1)
+  p_c <- (1 + sum(c_perm >= conc_obs)) / (B + 1)
+  plt <- NULL
+  if (make_plot) {
+    lim <- max(abs(c(m$lfc_N, m$lfc_S))) * 1.05
+    wls <- lm(lfc_S ~ lfc_N, data = m, weights = w)
+    plt <- ggplot(m, aes(lfc_N, lfc_S)) +
+      geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey50") +
+      geom_hline(yintercept = 0, color = "grey85") + geom_vline(xintercept = 0, color = "grey85") +
+      geom_abline(slope = coef(wls)[2], intercept = coef(wls)[1], color = "#D55E00", linewidth = 0.8) +
+      geom_point(aes(size = w), color = "#0072B2", alpha = 0.7) +
+      geom_text(data = m[order(-m$w), ][seq_len(min(10, nrow(m))), ],
+                aes(label = Family), size = 2.5, vjust = -0.7, check_overlap = TRUE) +
+      scale_size_continuous(name = "precision (1/Var)", guide = "none") +
+      coord_equal(xlim = c(-lim, lim), ylim = c(-lim, lim)) +
+      labs(title = paste0(nm, ": precision-weighted cross-region effect-size agreement (poscounts)"),
+           subtitle = sprintf("weighted r = %.2f (perm p = %.3f), weighted sign-concordance = %.2f (perm p = %.3f), n = %d families",
+                              r_obs, p_r, conc_obs, p_c, nrow(m)),
+           x = "North effect  log2FC(TP/BP) (DESeq2)",
+           y = "South effect  log2FC(TP/BP) (DESeq2)")
+  }
+  list(n = nrow(m), r = r_obs, p_r = p_r, conc = conc_obs, p_c = p_c, plot = plt, data = m)
+}
+
+cat("=== DESeq2 PRECISION-WEIGHTED CROSS-REGION AGREEMENT (poscounts PRIMARY) ===\n\n")
+ag1 <- deseq_agreement(wr1, "PRIMERSET 1", sf = "poscounts")
+ag2 <- deseq_agreement(wr2, "PRIMERSET 2", sf = "poscounts")
+
+# cross-check under the OLD flat sizeFactors = 1 assumption (no plot)
+ag1_flat <- deseq_agreement(wr1, "PRIMERSET 1", sf = "one", make_plot = FALSE)
+ag2_flat <- deseq_agreement(wr2, "PRIMERSET 2", sf = "one", make_plot = FALSE)
+
+ag_tab <- data.frame(
+  PrimerSet   = c("PS1", "PS1", "PS2", "PS2"),
+  SizeFactors = c("poscounts (primary)", "flat = 1 (cross-check)",
+                  "poscounts (primary)", "flat = 1 (cross-check)"),
+  n_families  = c(ag1$n, ag1_flat$n, ag2$n, ag2_flat$n),
+  wtd_r       = c(ag1$r, ag1_flat$r, ag2$r, ag2_flat$r),
+  p_r         = c(ag1$p_r, ag1_flat$p_r, ag2$p_r, ag2_flat$p_r),
+  wtd_concord = c(ag1$conc, ag1_flat$conc, ag2$conc, ag2_flat$conc),
+  p_concord   = c(ag1$p_c, ag1_flat$p_c, ag2$p_c, ag2_flat$p_c)
+)
+print(kable(ag_tab, digits = 3, booktabs = TRUE, row.names = FALSE,
+  caption = "DESeq2 per-family effect sizes: precision-weighted cross-region agreement (weighted correlation and sign-concordance; family-pairing permutation p-values). Primary uses poscounts size factors (robust to the non-flat Family matrix); the flat sizeFactors=1 assumption is a cross-check only (PIPELINE_DIFF Section 3A).",
+  col.names = c("Primer set", "Size factors", "n", "wtd r", "p (r)", "wtd concord.", "p (concord.)")) %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE, font_size = 9))
+
+print(ag1$plot); print(ag2$plot)
+```
+
+---
+
+# 5. Sensitivity check — the old 25%-of-fish floor
+
+For transparency only, the enrichment Spearman is recomputed on the earlier
+draft's **25%-of-fish-per-region** floor (a family present in ≥ 25 % of fish in
+each region, waveforms pooled). **This is a labeled sensitivity check, not a
+third headline floor** — the two cell-presence floors in §3 are the
+pre-specified primary and secondary tests; this fish-fraction floor is reported
+here so the earlier number is traceable and is not selected over them.
+
+```{r sensitivity-oldfloor}
+old_25pct_floor <- function(P, min_prev = 0.25) {
+  fmat <- family_count_matrix(P$ps)
+  fmat <- fmat[P$meta$SampleID, , drop = FALSE]
+  prevN <- colMeans(fmat[P$meta$region2 == "North", , drop = FALSE] > 0)
+  prevS <- colMeans(fmat[P$meta$region2 == "South", , drop = FALSE] > 0)
+  colnames(fmat)[prevN >= min_prev & prevS >= min_prev]
+}
+
+sensitivity_rho <- function(P, nm) {
+  M <- rel_matrix(P); md <- P$meta
+  fams <- old_25pct_floor(P)
+  if (length(fams) < 4) return(data.frame(PrimerSet = nm, n = length(fams),
+                                           rho = NA_real_, p = NA_real_))
+  eN <- enrich_vec(M, md, "North", fams); eS <- enrich_vec(M, md, "South", fams)
+  ct <- suppressWarnings(cor.test(eN, eS, method = "spearman"))
+  data.frame(PrimerSet = nm, n = length(fams),
+             rho = unname(ct$estimate), p = ct$p.value)
+}
+
+sens_tab <- rbind(sensitivity_rho(wr1, "PS1"), sensitivity_rho(wr2, "PS2"))
+print(kable(sens_tab, digits = 3, booktabs = TRUE, row.names = FALSE,
+  caption = "SENSITIVITY CHECK ONLY (not a headline floor): enrichment Spearman on the old 25%-of-fish-per-region floor.",
+  col.names = c("Primer set", "n well-est.", "Spearman rho", "p")) %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"), full_width = FALSE))
+```
+
+---
+
+# 6. Harness outputs and pre-registered finding
+
+```{r harness-outputs}
+# persist the reproducibility table + scatter data under output_data/07_Analysis/enrichment/
+write_table(res_tab, STAGE, "enrichment_reproducibility.csv")
+
+scatter_all <- do.call(rbind, lapply(names(enr_list), function(k) {
+  e <- enr_list[[k]]
+  if (!nrow(e$data)) return(NULL)
+  data.frame(primerset = sub(" .*", "", k), floor = e$floor,
+             family = e$data$Family, north = e$data$North, south = e$data$South)
+}))
+write_table(scatter_all, STAGE, "enrichment_scatter_data.csv")
+
+tag_finding(STAGE, "8-direct-test-2", "verified-by-execution",
+            sprintf(paste("DIRECT TEST 2 (cross-region enrichment reproducibility):",
+                          "positive with bootstrap CI excluding zero in ALL primer-set x",
+                          "floor cells = %s; sign flip across the two pre-specified",
+                          "prevalence floors = %s (if TRUE, the lever is underpowered and",
+                          "diagnostic of nothing, Rule 2)."),
+                    both_pos_ci, sign_flip))
+```
+
+---
+
+# 7. Interpretation
+
+**Reading order.** The **cross-region enrichment correlation (§3), refined by the
+precision-weighted DESeq2 agreement (§4), is the result.** It is availability-free
+by construction — it never touches the environmental data — which is precisely
+why it is the right instrument for a waveform-diet claim that a single-site
+confound could otherwise fake. **Reproducibility across regions, not any single
+p-value, is the test.**
+
+- **Cross-region enrichment (§3, PRIMARY).** At the strict (all-four-cells) floor
+  the North and South enrichment vectors correlate at PS1 ρ =
+  `r sprintf("%.2f", enr1s$rho)` (p = `r sprintf("%.3f", enr1s$p)`, 95 % CI
+  [`r sprintf("%.2f", enr1s$ci_lo)`, `r sprintf("%.2f", enr1s$ci_hi)`], `r enr1s$n`
+  shared families) and PS2 ρ = `r sprintf("%.2f", enr2s$rho)`
+  (p = `r sprintf("%.3f", enr2s$p)`, 95 % CI
+  [`r sprintf("%.2f", enr2s$ci_lo)`, `r sprintf("%.2f", enr2s$ci_hi)`], `r enr2s$n`
+  shared families). At the permissive (per-region) floor the values are PS1 ρ =
+  `r sprintf("%.2f", enr1p$rho)` (p = `r sprintf("%.3f", enr1p$p)`, `r enr1p$n`
+  families) and PS2 ρ = `r sprintf("%.2f", enr2p$rho)`
+  (p = `r sprintf("%.3f", enr2p$p)`, `r enr2p$n` families).
+- **The decision rule (Rule 2), applied honestly.** Positive with a bootstrap CI
+  excluding zero in *both* primer sets would be the strongest affirmative
+  evidence the dataset can produce; that condition is
+  **`r if (both_pos_ci) "met" else "not met"`** here. A sign flip across the two
+  pre-specified floors would mean the lever is underpowered and diagnostic of
+  nothing; a sign flip is
+  **`r if (sign_flip) "present" else "absent"`** (PS1
+  `r if (isTRUE(sign_flip_ps[["PS1"]])) "flips" else "stable"`, PS2
+  `r if (isTRUE(sign_flip_ps[["PS2"]])) "flips" else "stable"`).
+  **If the correlation changes sign or significance across floors, that
+  instability IS the result — the floor is not selected after seeing the answers.**
+- **Precision-weighted DESeq2 (§4).** Re-estimating per-family BP-vs-TP effects
+  with per-region negative-binomial GLMs and correlating North vs South with
+  inverse-variance weights gives weighted r = `r sprintf("%.2f", ag1$r)`
+  (perm p = `r sprintf("%.3f", ag1$p_r)`) for PS1 and `r sprintf("%.2f", ag2$r)`
+  (perm p = `r sprintf("%.3f", ag2$p_r)`) for PS2, with weighted sign-concordance
+  `r sprintf("%.2f", ag1$conc)` / `r sprintf("%.2f", ag2$conc)` (0.5 = chance).
+  Using the corrected `poscounts` size factors versus the old flat
+  `sizeFactors = 1` assumption
+  **`r if (abs(ag1$r - ag1_flat$r) < 0.1 && abs(ag2$r - ag2_flat$r) < 0.1) "does not change the qualitative conclusion" else "changes the estimate — the flat assumption was the hazard"`**
+  (see the size-factor cross-check table in §4).
+- **Descriptive corroboration (§2).** The SIMPER *enriched-in* labels show which
+  families drive BP-vs-TP dissimilarity in each region; agreement of those labels
+  across North and South is the descriptive shadow of the §3 correlation.
+
+**Scope limit.** This test is compositional (gut data only) and deliberately
+availability-free; that is its strength for a waveform claim, not a gap. It
+cannot address within-family ASV turnover, and it is not a substitute for the
+continuous spatial control in `07_spatial.Rmd`. The within-region
+`adonis2` and nested models that once lived here are aliased with creek by
+construction and have been retired to
+`code/07_Analysis/exploratory/09_within_region_creek_contrast.R`; only the
+cross-region consistency tested above could have separated waveform from site.
+
+---
+
+# Session Info
+
+```{r session-info}
+sessionInfo()
+```

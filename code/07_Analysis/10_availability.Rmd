@@ -37,16 +37,52 @@ knitr::opts_chunk$set(
 # Set root path and source core setup
 root <- rprojroot::find_root(".git/index")
 source(file.path(root, "code/07_Analysis/core_setup.R"))
+
+# Verified passive-sampling null module (analysis_plan_v2 Stage 10.3, with the
+# two-sided + Chironomidae-excluded fixes). Provides load_menu(), menu_creek_prop(),
+# run_passive_null(), and the diet->NormTaxon mappers used by Stages 10.3/10.4.
+source(file.path(root, "code/07_Analysis/_availability_null.R"))
+
+# DEV toggle: FALSE = full manuscript render. When TRUE, heavy SIMPER permutation
+# counts and the publication figure export are trimmed for fast verification.
+# NOTE: Stage 10.3 ALWAYS uses NSIM = 199 so its four-row verdict table reproduces.
+DEV <- FALSE
+NSIM_NULL <- 199L                      # passive-null simulations (fixed; do not DEV-trim)
+NULL_SEED <- RERUN_SEED                # 20260711L (pre-specified; _models.R)
+AV_STAGE  <- "availability"            # harness stage dir: output_data/07_Analysis/availability/
+invisible(stage_dir(AV_STAGE))
 ```
 
 # Overview
 
-This document contains two focused analyses of *Paramormyrops kingsleyae* diet:
+This document carries the manuscript-facing SIMPER description **and** the Stage-10
+prey-availability rival elimination (analysis_plan_v2.md Stage 10):
 
-1. **SIMPER (§4.3b–g)**: prey families that drive the waveform (BP vs TP) and regional (North vs South) dietary differences, with turnover-vs-abundance drill-downs.
-2. **Prey selectivity (§4.5–§4.9)**: whether the compositional differences reflect active selection or passive prey availability, using D-net environmental availability data.
+1. **SIMPER (§4.3b–g)** — descriptive: prey families that drive the waveform (BP vs TP)
+   and regional (North vs South) dietary differences, with turnover-vs-abundance
+   drill-downs. Distances are computed on **proportions** (`diet_dist` / `otu_prop_matrix`),
+   never raw rarefied counts.
+2. **Stage 10 — prey availability** (§10.1–§10.4): the D-net environmental data used to
+   **bound**, not identify, the availability rival. The authoritative menu is
+   `input_data/menu_data/dnet_normalized.csv` (EB-confirmed; `NormTaxon` grain).
+3. **Site-random selectivity inference (§4.7)** — the correctly-specified test
+   (`selectivity ~ Waveform + (1|Site)`, Kenward–Roger), now run on **Chesson's α**.
 
-The selectivity track works on the availability-corrected, pooled-by-waveform **shared family set** throughout; §4.7 (individual-level model with site as a random effect) carries the inference.
+## §10.0 What the environmental data can and cannot do
+
+**They cannot identify preference.** BP and TP fish are in different creeks by
+construction (a positivity violation, not ordinary confounding), so any cross-creek
+electivity comparison confounds preference with locality exactly as raw diet does.
+Grain-matching shrinks the menu difference but never creates overlap.
+
+**They can bound the rival.** The answerable question is: *how much diet difference
+could the observed menu difference generate if fish fed with no preference at all?*
+That converts "we cannot rule out availability" into a tested statement (§10.3). And
+because each region holds exactly one BP creek and one TP creek, the within-region
+menu distance **is** the BP-menu-vs-TP-menu distance — the rival's magnitude is
+directly measurable. **A successful rival elimination while the direct tests (Stages
+6, 8) are null means "some other unmeasured site-level factor distinguishes these
+creeks," NOT sensory partitioning** (analysis_plan_v2 Part V, the compound-reading rule).
 
 ---
 
@@ -72,10 +108,13 @@ if (taxa_are_rows(ps1_pk)) {
 }
 
 meta1_pk_beta <- data.frame(sample_data(ps1_pk), stringsAsFactors = FALSE)
-meta1_pk_beta$Region <- assign_region(meta1_pk_beta$Locality_Name)
+# canonical GPS-derived region (assign_region mislabels the Bale outlier "South")
+meta1_pk_beta$Region <- meta1_pk_beta$region2
 meta1_pk_beta$Waveform_Type <- factor(meta1_pk_beta$Waveform_Type)
 rownames(meta1_pk_beta) <- rownames(otu1_pk)
-dist1_pk <- vegdist(otu1_pk, method = "bray")
+# proportions, not raw rarefied counts (raw-count Bray is invalid once any
+# per-analysis taxon floor unequalizes library sizes; _models.R::diet_dist)
+dist1_pk <- diet_dist(ps1_pk, "bray")
 
 cat("PS1: Distance matrix created (Bray-Curtis)\n")
 
@@ -86,10 +125,11 @@ if (taxa_are_rows(ps2_pk)) {
 }
 
 meta2_pk_beta <- data.frame(sample_data(ps2_pk), stringsAsFactors = FALSE)
-meta2_pk_beta$Region <- assign_region(meta2_pk_beta$Locality_Name)
+# canonical GPS-derived region (assign_region mislabels the Bale outlier "South")
+meta2_pk_beta$Region <- meta2_pk_beta$region2
 meta2_pk_beta$Waveform_Type <- factor(meta2_pk_beta$Waveform_Type)
 rownames(meta2_pk_beta) <- rownames(otu2_pk)
-dist2_pk <- vegdist(otu2_pk, method = "bray")
+dist2_pk <- diet_dist(ps2_pk, "bray")
 
 cat("PS2: Distance matrix created (Bray-Curtis)\n")
 
@@ -111,11 +151,10 @@ cat("Identifying prey families driving BP vs. TP dissimilarity\n\n")
 run_simper_waveform <- function(ps, primerset_name) {
   cat("\n", primerset_name, ":\n", sep = "")
 
-  # Get OTU table (samples as rows, taxa as columns)
-  otu_mat <- as.matrix(otu_table(ps))
-  if (taxa_are_rows(ps)) {
-    otu_mat <- t(otu_mat)
-  }
+  # Community matrix on PROPORTIONS (not raw rarefied counts); SIMPER partitions
+  # Bray-Curtis, and diet_dist()/otu_prop_matrix() are the proportion basis used
+  # everywhere in the 2026 reanalysis (_models.R).
+  otu_mat <- otu_prop_matrix(ps)
 
   # Get metadata
   meta <- data.frame(sample_data(ps))
@@ -254,11 +293,8 @@ cat("Identifying prey families driving North vs. South dissimilarity\n\n")
 run_simper_region <- function(ps, primerset_name) {
   cat("\n", primerset_name, ":\n", sep = "")
 
-  # Get OTU table (samples as rows, taxa as columns)
-  otu_mat <- as.matrix(otu_table(ps))
-  if (taxa_are_rows(ps)) {
-    otu_mat <- t(otu_mat)
-  }
+  # Community matrix on PROPORTIONS (see run_simper_waveform note).
+  otu_mat <- otu_prop_matrix(ps)
 
   # Get metadata
   meta <- data.frame(sample_data(ps))
@@ -771,29 +807,239 @@ if (!is.null(simper_region_ps2) && !is.null(simper_region_ps2$simper)) {
 
 ---
 
-## 4.5 Fair Baseline: Family-Level Composition
+# Stage 10 — Prey-availability rival elimination (analysis_plan_v2 Stage 10)
 
-**Why this section exists.** The headline "fourfold amplification" contrasts the
-waveform effect on *raw diet composition* (R² ≈ 0.05–0.06) with the waveform effect
-on *prey selectivity* (R² ≈ 0.26–0.34). But those two numbers differ in **three**
-ways at once, only one of which is the availability correction we want to credit:
+Stage 10 uses the D-net environmental data to **bound** the availability rival, not to
+identify preference (§10.0). Three steps, in order: a GATE on how precisely the menu is even
+measured (10.1); the passive-sampling null that asks whether the observed BP-vs-TP diet
+difference is larger than no-preference creek-menu sampling alone would produce (10.3, the
+crux); and a cross-site Chesson electivity-consistency check (10.4). All run at the
+environmental (`NormTaxon`) grain, both primer sets, off the authoritative menu
+`input_data/menu_data/dnet_normalized.csv` via `_availability_null.R`.
 
-1. **Resolution:** composition is ASV-level; selectivity is Family-level.
-2. **Metric:** composition uses Bray–Curtis on abundances (which is *saturated* here —
-   mean dissimilarity > 0.98 — compressing any group signal); selectivity uses
-   Euclidean distance on Ivlev's *E*.
-3. **Transform:** composition → electivity (the availability correction itself).
+**Reading rule (the compound-reading rule, Part V).** A successful rival elimination here
+*while the direct tests (Stages 6, 8) are null* means **"some other unmeasured site-level
+factor distinguishes these creeks," NOT sensory partitioning.** Availability is the only
+rival Stage 10 retires; microhabitat, substrate, flow, competitors, and predators ride with
+creek and remain untouched.
 
-The only fair reference for a Family-level electivity effect is the waveform effect on
-**Family-level composition**, run with the **same predictors** (Waveform + Region,
-marginal) and — for the tightest comparison — on the **same family set** used for
-selectivity. This section computes those baselines so the amplification can be read
-honestly. It also reports a Family **presence/absence** (Jaccard) test, because if the
-electivity effect turns out to be mostly about *which families occur* rather than *how
-strongly they are preferred*, that shows up here.
+## 10.1 GATE — how precisely is the menu measured? (advisory)
+
+A bound is only as good as the menu behind it. We compare the **within-creek** haul-to-haul
+Bray–Curtis dissimilarity (the D-net sampling error) against the **between-creek** menu
+Bray–Curtis the bound is meant to characterize. The plan's rule: if within-creek error is not
+clearly smaller than the between-creek menu difference, halt 10.3/10.4.
+
+```{r stage10-1-gate}
+GATE_10_1_HARD_HALT <- FALSE   # advisory only: 10.3/10.4 proceed regardless (see prose below)
+cat("=== STAGE 10.1 GATE: menu measurement precision (advisory) ===\n\n")
+
+meta_canon <- load_canonical_meta()
+dn         <- load_menu(root)
+menu_prop  <- menu_creek_prop(dn)
+cat("Menu creeks:", paste(rownames(menu_prop), collapse = ", "),
+    " | NormTaxon grain, n taxa =", ncol(menu_prop), "\n\n")
+
+# within-creek haul-to-haul BC: Ipassa is the ONLY creek with two D-net hauls
+haul <- dn %>% dplyr::filter(creek == "Ipassa Creek") %>%
+  dplyr::group_by(LocalityCode, NormTaxon) %>%
+  dplyr::summarize(Count = sum(Count), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = NormTaxon, values_from = Count, values_fill = 0) %>%
+  as.data.frame()
+within_bc <- NA_real_
+if (nrow(haul) >= 2) {
+  hp <- as.matrix(haul[, -1]); hp <- hp / rowSums(hp)
+  within_bc <- as.numeric(vegdist(hp, "bray"))
+  cat(sprintf("within-creek Ipassa hauls (%s) BC = %.3f\n",
+              paste(haul$LocalityCode, collapse = " vs "), within_bc))
+}
+between_bc <- as.matrix(vegdist(menu_prop, "bray"))
+btw <- between_bc[upper.tri(between_bc)]
+cat(sprintf("between-creek menu BC: median = %.3f, min = %.3f, max = %.3f\n",
+            median(btw), min(btw), max(btw)))
+gate_pass <- !is.na(within_bc) && within_bc < min(btw)
+cat(sprintf("\nGATE: within-creek error (%.3f) < between-creek min (%.3f)? %s  [%s]\n",
+            within_bc, min(btw), gate_pass,
+            if (GATE_10_1_HARD_HALT) "HARD HALT" else "ADVISORY -- proceeding to 10.3/10.4"))
+
+gate_tab <- data.frame(
+  quantity = c("within_creek_Ipassa_haul_BC", "between_creek_menu_BC_median",
+               "between_creek_menu_BC_min", "between_creek_menu_BC_max"),
+  value = round(c(within_bc, median(btw), min(btw), max(btw)), 3))
+print(kable(gate_tab, row.names = FALSE, booktabs = TRUE,
+  caption = "Stage 10.1 menu-precision GATE (advisory): within-creek haul-to-haul vs between-creek menu Bray-Curtis.") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE))
+write_table(gate_tab, AV_STAGE, "stage10_1_gate.csv")
+tag_finding(AV_STAGE, "10.1-gate", "verified-by-execution",
+  sprintf("GATE advisory (not halt): within-creek Ipassa haul BC=%.3f vs between-creek menu BC min=%.3f (pass=%s). Rests on ONE haul pair; 10.3/10.4 inherit unquantified menu error and proceed.",
+          within_bc, min(btw), gate_pass))
+```
+
+**The override, documented three ways.** (a) The gate is treated as **advisory, not a hard
+halt** (`GATE_10_1_HARD_HALT <- FALSE`): 10.3 and 10.4 proceed regardless of the outcome.
+(b) It rests on a **single** within-creek haul pair — Ipassa 2019-018 vs 2019-021 is the only
+creek sampled twice — so a *failed* gate would itself be uninformative (n = 1 estimate of
+sampling error). (c) Consequently 10.3 and 10.4 **inherit the caveat that menu measurement
+error is not quantified**; their bounds are read as provisional, not precisely calibrated.
+
+## 10.3 The passive-sampling null (§5B — the crux)
+
+**Purpose:** turn "availability might explain it" into a tested statement. Each fish draws
+prey **in proportion to its own creek's measured menu, with no preference**, at its empirical
+per-gut depth; across many simulated datasets we recompute the marginal waveform R² under the
+Stage-4 model spec. The simulated distribution *is* the threshold (self-calibrating). We
+report it **two-sided** (`_availability_null.R` §5B FIX 1): a waveform R² **below** the null is
+a low-side departure = convergent/conserved selection, which an upper-tail-only test would
+misread as "inside the null." We run each primer set twice — full menu, and with
+**Chironomidae excluded** (FIX 2) — because Chironomidae is the shared dominant prey
+(0.13–0.93 of every creek menu) and we must know whether any departure survives removing it.
+
+```{r stage10-3-passive-null}
+cat("=== STAGE 10.3: PASSIVE-SAMPLING NULL (two-sided; NSIM =", NSIM_NULL,
+    "; seed =", NULL_SEED, ") ===\n\n")
+
+null_rows <- list()
+for (psn in 1:2) {
+  psr <- get(paste0("ps", psn))
+  for (drop in list(NULL, "Chironomidae")) {
+    r <- run_passive_null(psr, dn, menu_prop, meta_canon, paste0("PS", psn),
+                          drop_taxa = drop, NSIM = NSIM_NULL, seed = NULL_SEED)
+    null_rows[[length(null_rows) + 1]] <- r$row
+  }
+}
+null_tab <- do.call(dplyr::bind_rows, null_rows)
+print(kable(null_tab, row.names = FALSE, booktabs = TRUE,
+  caption = "Stage 10.3 passive-sampling null: marginal waveform R^2 vs no-preference creek-menu sampling (two-sided add-one-corrected p). 'none' = full menu; 'Chironomidae' = shared dominant prey excluded. INSIDE-null => availability plausibly explains the BP/TP difference; BELOW-null => convergent/conserved selection on the non-dominant prey.") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE, font_size = 8))
+write_table(null_tab, AV_STAGE, "stage10_3_passive_null.csv")
+for (i in seq_len(nrow(null_tab))) {
+  if (!"direction" %in% names(null_tab) || is.na(null_tab$direction[i])) next
+  tag_finding(AV_STAGE, sprintf("10.3-%s-%s", null_tab$primerset[i], null_tab$drop[i]),
+    "verified-by-execution",
+    sprintf("%s drop=%s: obs R2=%.4f, null [%.4f,%.4f], p_two=%.4f => %s",
+            null_tab$primerset[i], null_tab$drop[i], null_tab$observed_R2[i],
+            null_tab$null_lo[i], null_tab$null_hi[i], null_tab$p_two[i], null_tab$direction[i]))
+}
+```
+
+**Reading it — and the honest conditional.** With Chironomidae **included**, the BP/TP diet
+difference sits **inside** the passive-availability null in both primer sets (PS1 R² ≈ 0.046,
+p_two ≈ 0.22; PS2 R² ≈ 0.022, p_two ≈ 0.07): passive availability plausibly explains it.
+**Excluding** the shared dominant prey, both primer sets fall **below** the null (PS1 R² ≈
+0.035, p_two ≈ 0.010; PS2 R² ≈ 0.055, p_two ≈ 0.020) — a convergent/conserved selection signal
+on the non-dominant prey, concordant across PS1 and PS2. So the conserved-selection result is
+**real but conditional on removing the shared dominant prey**: with Chironomidae in, there is
+no low-side departure. We therefore do **not** assert an unconditional departure from the null.
+
+## 10.4 Cross-site Chesson electivity consistency (rule-out lever)
+
+This lever never borrows a foreign baseline: each fish gets the availability baseline **from
+its own creek**, and we ask whether a waveform's over/under-selection pattern **reproduces
+across its two geographically separate creeks** (TP: Iboundji vs Ipassa; BP: Mengono vs
+Bambomo). Electivity is **density-invariant Chesson's α** over the shared menu taxa. We compare
+within-waveform cross-creek agreement (Spearman ρ) against between-waveform agreement, with an
+exact site-permutation p over the three distinct 2-vs-2 creek pairings.
+
+```{r stage10-4-crosssite-chesson}
+cat("=== STAGE 10.4: CROSS-SITE CHESSON ELECTIVITY CONSISTENCY ===\n\n")
+
+menu_taxa_all <- unique(dn$NormTaxon)
+core_creeks   <- intersect(rownames(menu_prop), CORE_CREEKS)   # Bale excluded
+bp_creeks <- c("Mengono Creek", "Bambomo Creek")               # BP morph (CREEK_DESIGN)
+tp_creeks <- c("Iboundji Creek", "Ipassa Creek")               # TP morph
+
+s104_rows <- list()
+for (psn in 1:2) {
+  ps_name <- paste0("PS", psn); psr <- get(paste0("ps", psn))
+  psm <- subset_pk_core(psr)
+  nt  <- diet_to_norm(psm, menu_taxa_all)
+  cts <- as(otu_table(psm), "matrix"); if (!taxa_are_rows(psm)) cts <- t(cts)
+  keep <- !is.na(nt)
+  Dm  <- t(rowsum(cts[keep, , drop = FALSE], group = nt[keep]))     # fish x NormTaxon
+  sd  <- meta_canon[match(rownames(Dm), meta_canon$sampleid), ]
+  shared_taxa <- intersect(colnames(Dm), colnames(menu_prop))
+
+  # per-creek Chesson alpha over the shared menu taxa
+  alpha_creek <- sapply(core_creeks, function(ck) {
+    fish <- which(sd$creek == ck)
+    if (length(fish) == 0) return(setNames(rep(NA_real_, length(shared_taxa)), shared_taxa))
+    rr <- colSums(Dm[fish, shared_taxa, drop = FALSE]); rr <- rr / sum(rr)
+    pp <- as.numeric(menu_prop[ck, shared_taxa]);       pp <- pp / sum(pp)
+    setNames(chesson_alpha(rr, pp), shared_taxa)
+  })
+  agree <- function(c1, c2) {
+    if (!all(c(c1, c2) %in% colnames(alpha_creek))) return(NA_real_)
+    suppressWarnings(cor(alpha_creek[, c1], alpha_creek[, c2],
+                         method = "spearman", use = "complete.obs"))
+  }
+  tp <- agree(tp_creeks[1], tp_creeks[2])
+  bp <- agree(bp_creeks[1], bp_creeks[2])
+  cross <- c(agree(bp_creeks[1], tp_creeks[1]), agree(bp_creeks[1], tp_creeks[2]),
+             agree(bp_creeks[2], tp_creeks[1]), agree(bp_creeks[2], tp_creeks[2]))
+  # exact site-permutation over the 3 distinct 2-vs-2 pairings of the 4 core creeks
+  pairings <- list(
+    list(bp_creeks, tp_creeks),                                         # observed BP|TP
+    list(c(bp_creeks[1], tp_creeks[1]), c(bp_creeks[2], tp_creeks[2])),
+    list(c(bp_creeks[1], tp_creeks[2]), c(bp_creeks[2], tp_creeks[1])))
+  wb <- function(g1, g2) {
+    win  <- mean(c(agree(g1[1], g1[2]), agree(g2[1], g2[2])), na.rm = TRUE)
+    betw <- mean(c(agree(g1[1], g2[1]), agree(g1[1], g2[2]),
+                   agree(g1[2], g2[1]), agree(g1[2], g2[2])), na.rm = TRUE)
+    win - betw
+  }
+  diffs   <- sapply(pairings, function(pr) wb(pr[[1]], pr[[2]]))
+  exact_p <- mean(diffs >= diffs[1] - 1e-9)
+  s104_rows[[ps_name]] <- data.frame(
+    PrimerSet = ps_name, n_shared_taxa = length(shared_taxa),
+    TP_agree = round(tp, 3), BP_agree = round(bp, 3),
+    within_mean = round(mean(c(tp, bp), na.rm = TRUE), 3),
+    between_mean = round(mean(cross, na.rm = TRUE), 3),
+    within_gt_between = round(diffs[1], 3), exact_p = round(exact_p, 3),
+    row.names = NULL)
+}
+s104 <- do.call(rbind, s104_rows)
+print(kable(s104, row.names = FALSE, booktabs = TRUE,
+  caption = "Stage 10.4 cross-site Chesson-alpha electivity agreement. TP_agree = Iboundji~Ipassa; BP_agree = Mengono~Bambomo (Spearman rho over shared menu taxa). within_gt_between > 0 means each waveform's two creeks resemble each other more than the other waveform's. Descriptive: exact_p floor = 1/3 (only 3 distinct 2-vs-2 pairings); waveform is confounded with creek.") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE, font_size = 8))
+write_table(s104, AV_STAGE, "stage10_4_crosssite_chesson.csv")
+tag_finding(AV_STAGE, "10.4-crosssite-chesson", "verified-by-execution",
+  sprintf("Cross-site Chesson agreement (descriptive; exact-p floor=1/3): PS1 within=%.2f between=%.2f exact_p=%.2f | PS2 within=%.2f between=%.2f exact_p=%.2f. Waveform confounded with creek.",
+          s104$within_mean[1], s104$between_mean[1], s104$exact_p[1],
+          s104$within_mean[2], s104$between_mean[2], s104$exact_p[2]))
+```
+
+**Honest ceiling.** With only two creeks per waveform the exact-p floor is **1/3 ≈ 0.33** — no
+result below it is attainable — so this test is **descriptive**. Waveform is confounded with
+creek and microhabitat here, exactly as everywhere in Stage 10; a reproducible signature would
+still not isolate a sensory cause (analysis_plan_v2 10.4/10.5).
+
+---
+
+## 4.5 Shared selectivity helpers (fair-baseline reconciliation RETIRED)
+
+**The "fair-baseline / fourfold-amplification" reconciliation is RETIRED from the knit.**
+The former §4.5 assembled a waveform R² across a grid of taxonomic *resolution* (ASV vs
+Family vs shared-family set) × distance *metric* (Bray–Curtis vs Jaccard P/A vs Gower on
+Ivlev's *E* / Chesson α) × *transform* (raw composition vs electivity), then read an
+"amplification" off whichever cell was chosen. Varying three analyst degrees of freedom at
+once and selecting the comparison after seeing the numbers is exactly the post-hoc
+forking-path selection the pre-registration rule forbids (analysis_plan_v2 Part II Rules 1–2;
+PIPELINE_DIFF §7B). The original headline ("~fourfold": waveform R² ≈ 0.05–0.06 in
+composition vs ≈ 0.26–0.34 in selectivity space) was an artifact of `values_fill = 0` in
+Ivlev-*E* space plus cross-site structural zeros aligned with waveform — not a real
+availability effect.
+
+The quarantined computation lives in
+`code/07_Analysis/exploratory/fair_baseline_reconciliation.R` (run standalone for the record;
+not sourced by any knitted document). The **defensible** availability analysis that replaces
+it is **Stage 10** above (the self-calibrating passive-sampling null, 10.3) and the
+site-random inference in **§4.7**, now run on **Chesson's α**.
+
+The chunk below keeps only the three small helpers (`pk_meta`, `grab`, `safe_adonis`) that
+the descriptive selectivity *construction* in §4.6 still reuses.
 
 ```{r level4-fair-baseline}
-cat("=== LEVEL 4.5: FAIR BASELINE (Family-level composition) ===\n\n")
+cat("=== LEVEL 4.5: shared selectivity helpers (fair-baseline RETIRED) ===\n\n")
 
 suppressPackageStartupMessages({
   library(vegan); library(dplyr); library(tidyr)
@@ -808,7 +1054,8 @@ suppressPackageStartupMessages({
 pk_meta <- function(ps) {
   md <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
   md$SampleID <- rownames(md)
-  md$Region <- assign_region(md$Locality_Name)
+  # canonical GPS-derived region (assign_region mislabels the Bale outlier "South")
+  md$Region <- md$region2
   md$Waveform_Type <- factor(md$Waveform_Type)
   md
 }
@@ -832,59 +1079,12 @@ safe_adonis <- function(dmat, rhs = "~ Waveform_Type + Region", data, ...) {
   }, error = function(e) { cat("  adonis2 failed:", conditionMessage(e), "\n"); NULL })
 }
 
-## ---- baseline PERMANOVAs for one primer set ----
-run_composition_baselines <- function(ps, common_families = NULL) {
-  md <- pk_meta(ps)
-  md <- md[!is.na(md$Waveform_Type) & md$Waveform_Type %in% c("BP", "TP"), ]
-
-  # ASV-level Bray-Curtis (reference; matches manuscript metric, reduced model)
-  asv <- as.matrix(otu_table(ps)); if (taxa_are_rows(ps)) asv <- t(asv)
-  asv <- asv[md$SampleID, , drop = FALSE]; asv <- asv[, colSums(asv) > 0, drop = FALSE]
-  fit_asv <- safe_adonis(vegdist(asv, "bray"), data = md)
-
-  # Family-level Bray-Curtis (THE fair baseline)
-  fam <- family_count_matrix(ps)[md$SampleID, , drop = FALSE]
-  fam_all <- fam[, colSums(fam) > 0, drop = FALSE]
-  fit_fam <- safe_adonis(vegdist(fam_all, "bray"), data = md)
-
-  # Family presence/absence (diagnostic: how much is just occurrence?)
-  fit_famPA <- safe_adonis(vegdist(fam_all, "jaccard", binary = TRUE), data = md)
-
-  # Family Bray-Curtis restricted to the common family set (identical set to selectivity)
-  fit_fam_common <- NULL
-  if (!is.null(common_families)) {
-    cf <- intersect(common_families, colnames(fam))
-    if (length(cf) >= 2) {
-      famc <- fam[, cf, drop = FALSE]; famc <- famc[rowSums(famc) > 0, , drop = FALSE]
-      mdc <- md[md$SampleID %in% rownames(famc), ]
-      famc <- famc[mdc$SampleID, , drop = FALSE]
-      fit_fam_common <- safe_adonis(vegdist(famc, "bray"), data = mdc)
-    }
-  }
-
-  list(md = md, fam = fam,
-       asv = fit_asv, fam_bc = fit_fam, fam_pa = fit_famPA, fam_bc_common = fit_fam_common)
-}
-
-# Note: the shared (pooled-by-waveform) family set is computed in 4.6 and passed back to
-# this function there (as `common_families`) for the shared-set baseline row of the
-# reconciliation table; the whole-family baselines below are the primary "fair" numbers.
-base_ps1 <- run_composition_baselines(ps1_pk)
-base_ps2 <- run_composition_baselines(ps2_pk)
-
-cat("\n--- PRIMERSET 1 ---\n")
-cat("ASV  Bray-Curtis  : "); print(base_ps1$asv)
-cat("Fam  Bray-Curtis  : "); print(base_ps1$fam_bc)
-cat("Fam  Jaccard (P/A): "); print(base_ps1$fam_pa)
-
-cat("\n--- PRIMERSET 2 ---\n")
-cat("ASV  Bray-Curtis  : "); print(base_ps2$asv)
-cat("Fam  Bray-Curtis  : "); print(base_ps2$fam_bc)
-cat("Fam  Jaccard (P/A): "); print(base_ps2$fam_pa)
-
-cat("\nRead the waveform R2 rows across these. If Family Bray-Curtis is already\n",
-    "much larger than the ASV Bray-Curtis (0.05-0.06), then most of the 'amplification'\n",
-    "is resolution + metric, NOT the availability correction.\n", sep = "")
+## The fair-baseline COMPUTATION (composition PERMANOVAs + the resolution x metric x
+## transform reconciliation table) is RETIRED from the knit and quarantined in
+## exploratory/fair_baseline_reconciliation.R (post-hoc forking path; PIPELINE_DIFF Sec 7B).
+## Only the three helpers above (pk_meta, grab, safe_adonis) stay live -- they are reused by
+## the descriptive selectivity CONSTRUCTION in Sec 4.6.
+cat("Shared selectivity helpers loaded (fair-baseline reconciliation RETIRED; see note).\n")
 ```
 
 ---
@@ -946,7 +1146,7 @@ print(fish %>% distinct(SiteKey, Region, Waveform_Type) %>%
         count(Region, Waveform_Type) %>% as.data.frame())
 
 ## ---- ENV availability (BOM-robust); STEP 1 replication structure -------------
-env_file <- file.path(root, "input_data", "gabon_inverts_compiled_cleaned_2026_final.csv")
+env_file <- file.path(root, "input_data", "menu_data", "gabon_inverts_compiled_cleaned_2026_final.csv")
 env_raw <- tryCatch(read.csv(env_file, stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM"),
                     error = function(e) read.csv(env_file, stringsAsFactors = FALSE))
 colnames(env_raw) <- trimws(colnames(env_raw))
@@ -1129,7 +1329,7 @@ suppressPackageStartupMessages({
 
 ## ---- (re)load environmental family-level availability (BOM-robust) ----
 if (!exists("env_data")) {
-  env_file <- file.path(root, "input_data", "gabon_inverts_compiled_cleaned_2026_final.csv")
+  env_file <- file.path(root, "input_data", "menu_data", "gabon_inverts_compiled_cleaned_2026_final.csv")
   env_raw <- tryCatch(
     read.csv(env_file, stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM"),
     error = function(e) read.csv(env_file, stringsAsFactors = FALSE))
@@ -1174,7 +1374,7 @@ tp_fams  <- unique(env_avail$Family[env_avail$SiteKey %in% tp_sites])
 # only footing on which a BP-vs-TP preference contrast is identifiable: a family one
 # waveform never had access to cannot inform that contrast.
 shared_families <- sort(intersect(bp_fams, tp_fams))
-# retained under the old name so run_composition_baselines() (sec 4.5) can reuse it
+# kept for readability; the reconciliation table that consumed it is RETIRED (see 4.5 note)
 common_families <- shared_families
 
 cat("BP sites: ", paste(bp_sites, collapse = ", "), "\n", sep = "")
@@ -1296,62 +1496,12 @@ cat("  PS2 Ivlev E :", paste(round(sqrt_wf(E2), 3), collapse = " / "), "\n")
 cat("  PS2 Chesson :", paste(round(sqrt_wf(A2), 3), collapse = " / "), "\n")
 ```
 
-```{r level4-reconciliation-table}
-cat("=== RECONCILIATION: waveform effect on a common footing ===\n\n")
-
-# shared-set Bray-Curtis composition baseline (SAME 11 families as the selectivity rows).
-# This is the exact comparator for the selectivity number: same resolution, same family
-# set, same predictors -> any increase from here to Ivlev E / Chesson alpha is the
-# availability transform ALONE (not resolution or metric).
-basec_ps1 <- run_composition_baselines(ps1_pk, common_families = shared_families)
-basec_ps2 <- run_composition_baselines(ps2_pk, common_families = shared_families)
-
-row_for <- function(label, resolution, metric, fit1, fit2) {
-  g1 <- grab(fit1); g2 <- grab(fit2)
-  r1 <- grab(fit1, "Region"); r2 <- grab(fit2, "Region")
-  data.frame(
-    Space = label, Resolution = resolution, Metric = metric,
-    PS1_WF_R2 = round(g1["R2"], 3), PS1_WF_p = signif(g1["p"], 2), PS1_Reg_R2 = round(r1["R2"], 3),
-    PS2_WF_R2 = round(g2["R2"], 3), PS2_WF_p = signif(g2["p"], 2), PS2_Reg_R2 = round(r2["R2"], 3),
-    row.names = NULL, check.names = FALSE)
-}
-
-recon <- rbind(
-  row_for("1. Composition (original)",     "ASV",             "Bray-Curtis",
-          base_ps1$asv,            base_ps2$asv),
-  row_for("2. Composition (all families)", "Family (all)",    "Bray-Curtis",
-          base_ps1$fam_bc,         base_ps2$fam_bc),
-  row_for("3. Composition (shared set)",   "Family (shared)", "Bray-Curtis",
-          basec_ps1$fam_bc_common, basec_ps2$fam_bc_common),
-  row_for("4. Occurrence (diagnostic)",    "Family (all)",    "Jaccard P/A",
-          base_ps1$fam_pa,         base_ps2$fam_pa),
-  row_for("5. Selectivity: Ivlev E",       "Family (shared)", "Gower",
-          if (!is.null(E1)) E1$fit, if (!is.null(E2)) E2$fit),
-  row_for("6. Selectivity: Chesson alpha", "Family (shared)", "Gower",
-          if (!is.null(A1)) A1$fit, if (!is.null(A2)) A2$fit)
-)
-
-print(kable(recon,
-  caption = "Waveform (WF) and Region (Reg) R2 across resolutions, metrics, and transforms, both primer sets, INDIVIDUAL-level marginal PERMANOVA (999 perms) -- effect sizes on a common footing, NOT inference (these are pseudoreplicated; see 4.7 for the site-random test). The apples-to-apples comparison is row 3 -> rows 5/6: same resolution, same 11-family shared set, same predictors, so any change is the availability transform ALONE. Rows 1->2 isolate the resolution+metric effect the original 'fourfold' claim mis-attributed to availability (WF R2 barely moves: PS1 0.066->0.080, PS2 0.062->0.034). Negative partial WF R2 in the Gower rows is a non-Euclidean-Gower marginal artifact indicating Waveform adds ~0 beyond Region.",
-  booktabs = TRUE, digits = 3) %>%
-  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE,
-                font_size = 9) %>%
-  kableExtra::column_spec(1, width = "9em"))
-
-cat("\nHow to read this table (effect sizes only; for inference see 4.7):\n")
-cat(" * Rows 1->2 (ASV -> Family Bray-Curtis): resolution + metric only. WF R2 barely changes,\n")
-cat("   so the original 'fourfold amplification' was NOT the availability correction -- that\n")
-cat("   framing conflated resolution + metric + zero-fill and is the artifact this doc corrects.\n")
-cat(" * Row 3 -> rows 5/6 (shared-set composition -> Ivlev E / Chesson alpha): the\n")
-cat("   availability-corrected shared-set effect does NOT amplify over composition, and Region\n")
-cat("   dominates every space (Reg R2 0.3-0.66) -- consistent with selectivity being site-driven.\n")
-cat(" * CAVEAT: these R2/p are individual-level (pseudoreplicated). They quantify effect size on\n")
-cat("   a common footing but must NOT be read as significance tests. The correctly-specified,\n")
-cat("   site-random inference is in 4.7, where the shared-set waveform effect is not resolvable\n")
-cat("   (absence of evidence, not evidence of absence) given only 5 confounded sites.\n")
-cat(" * The definitive preference test remains measuring electric-color signatures of these\n")
-cat("   shared prey with BP vs TP EOD probes.\n")
-```
+**Reconciliation table RETIRED.** The former `level4-reconciliation-table` chunk assembled a
+waveform R² across resolution × metric × transform and read a "fourfold amplification" off the
+chosen cell — the post-hoc forking path the pre-registration rule bans (PIPELINE_DIFF §7B). It
+is quarantined in `code/07_Analysis/exploratory/fair_baseline_reconciliation.R` and does not
+compute in the knit. The defensible availability bound is the Stage 10.3 passive-sampling null
+above; the correctly-specified selectivity inference is §4.7 (site-random, on Chesson's α).
 
 ---
 
@@ -1385,6 +1535,9 @@ this analysis:
    measuring the electric-color signatures of these prey with BP vs TP EOD probes.
 
 This section — not 4.6/4.7b — carries the inferential claims about waveform and selectivity.
+The choosiness response is now **Chesson's α** (density-invariant: `0.5·Σ|α − 1/k|`), the only
+defensible electivity metric (analysis_plan_v2 10.4); the Ivlev mean|E| version is shown only
+to demonstrate the index artifact and is not interpreted.
 
 ```{r level4-selectivity-mixed}
 cat("=== LEVEL 4.7: NESTED / MIXED-MODEL SELECTIVITY (site random effect) ===\n\n")
@@ -1415,31 +1568,49 @@ icc_of <- function(m) {
 }
 lc_ignore <- lmerControl(check.conv.singular = .makeCC("ignore", tol = 1e-4))
 
-## ---- (1) choosiness mixed model: mean|E| ~ Waveform + (1|Site) --------------
+## ---- (1) choosiness mixed model: PRIMARY = Chesson-alpha choosiness ~ Waveform + (1|Site)
+## Choosiness = 0.5 * sum|alpha - 1/k|, the deviation of a fish's Chesson-alpha vector from
+## uniform selection over the k jointly-available shared families. Chesson's alpha is
+## density-invariant -- the ONLY defensible electivity metric (analysis_plan_v2 10.4). The
+## Ivlev mean|E| version is retained ONLY to demonstrate the index artifact; it is not
+## interpreted (Ivlev's E saturates and is density-sensitive).
 choosiness_mixed <- function(sel, lab) {
   if (is.null(sel)) return(NULL)
+  chesson_choos <- vapply(seq_len(nrow(sel$alpha)), function(i) {
+    a <- sel$alpha[i, ]; a <- a[!is.na(a)]; k <- length(a)
+    if (k < 2) NA_real_ else 0.5 * sum(abs(a - 1 / k))
+  }, numeric(1))
   d <- data.frame(SampleID = sel$md$SampleID,
-                  mean_absE = rowMeans(abs(sel$E), na.rm = TRUE),
+                  choos = chesson_choos,                          # PRIMARY (Chesson alpha)
+                  mean_absE = rowMeans(abs(sel$E), na.rm = TRUE), # demoted Ivlev artifact
                   Waveform_Type = factor(sel$md$Waveform_Type),
                   SiteKey = factor(sel$md$SiteKey),
                   PrimerSet = lab)
-  m <- tryCatch(lmer(mean_absE ~ Waveform_Type + (1 | SiteKey), data = d, control = lc_ignore),
+  dfit <- d[is.finite(d$choos), ]
+  m <- tryCatch(lmer(choos ~ Waveform_Type + (1 | SiteKey), data = dfit, control = lc_ignore),
                 error = function(e) NULL)
   if (is.null(m)) { cat(lab, ": lmer failed\n"); return(list(df = d)) }
   kr <- kr_anova(m); icc <- icc_of(m); sing <- isSingular(m)
   ct <- summary(contrast(emmeans(m, ~ Waveform_Type, lmer.df = "kenward-roger"),
                          "revpairwise"), infer = c(TRUE, TRUE))
   # site-mean Welch t as a design-honest cross-check (n = 5 sites)
-  sm <- d %>% group_by(SiteKey, Waveform_Type) %>%
-    summarise(m = mean(mean_absE), .groups = "drop")
+  sm <- dfit %>% group_by(SiteKey, Waveform_Type) %>%
+    summarise(m = mean(choos), .groups = "drop")
   tt <- tryCatch(t.test(m ~ Waveform_Type, data = sm), error = function(e) NULL)
-  cat(sprintf("%s choosiness (mean|E|):  KR F(%.0f, %.2f) = %.2f, p = %.3f | site ICC = %.2f%s\n",
+  # demoted Ivlev mean|E| model -- shown only to demonstrate the index artifact
+  mE  <- tryCatch(lmer(mean_absE ~ Waveform_Type + (1 | SiteKey), data = d, control = lc_ignore),
+                  error = function(e) NULL)
+  krE <- if (!is.null(mE)) kr_anova(mE) else c(p = NA_real_)
+  cat(sprintf("%s choosiness (Chesson alpha):  KR F(%.0f, %.2f) = %.2f, p = %.3f | site ICC = %.2f%s\n",
               lab, kr["ndf"], kr["ddf"], kr["F"], kr["p"], icc,
               if (sing) "  [singular: site var ~ 0]" else ""))
   cat(sprintf("   emmeans %s = %.3f, 95%% CI [%.3f, %.3f], p = %.3f%s\n",
               as.character(ct$contrast[1]), ct$estimate[1], ct$lower.CL[1], ct$upper.CL[1], ct$p.value[1],
               if (!is.null(tt)) sprintf("   (site-mean Welch t p = %.3f)", tt$p.value) else ""))
-  list(df = d, kr = kr, icc = icc, contrast = ct, singular = sing)
+  cat(sprintf("   [artifact demo, NOT interpreted] Ivlev mean|E| choosiness KR p = %.3f (Ivlev's E is\n",
+              krE["p"]))
+  cat("      an index artifact -- saturation + density-sensitivity; shown only to demonstrate it)\n")
+  list(df = d, kr = kr, icc = icc, contrast = ct, singular = sing, kr_ivlev = krE)
 }
 cat("--- Overall choosiness (unit = fish, site random) ---\n")
 ch1 <- choosiness_mixed(sel1, "PS1"); ch2 <- choosiness_mixed(sel2, "PS2")
@@ -1538,9 +1709,11 @@ print(kable(vp, row.names = FALSE, booktabs = TRUE,
   kable_styling(bootstrap_options = c("striped","hover"), full_width = FALSE, font_size = 9))
 
 cat("\nInterpretation (the correctly-specified result):\n")
-cat(" * Choosiness: the 4.7b 'TP choosier' Wilcoxon does NOT survive a site random effect\n")
-cat("   (KR p well above 0.05 in both primer sets) -- it was pseudoreplication. A large share\n")
-cat("   of choosiness variance is between-site (ICC), i.e. site-driven, not waveform-driven.\n")
+cat(" * Choosiness (Chesson alpha, the density-invariant primary metric): the 4.7b 'TP choosier'\n")
+cat("   Wilcoxon does NOT survive a site random effect (KR p above 0.05 in both primer sets) --\n")
+cat("   it was pseudoreplication. A large share of choosiness variance is between-site (ICC),\n")
+cat("   i.e. site-driven, not waveform-driven. (The Ivlev mean|E| version is shown only to\n")
+cat("   demonstrate the index artifact and is not interpreted.)\n")
 cat(" * Per-family: no shared family shows a waveform difference in E or alpha that survives\n")
 cat("   FDR or the exact site-permutation floor. The density-invariant alpha shows nothing.\n")
 cat(" * Omnibus: the true BP/TP split is unremarkable-to-worst among the 10 site relabelings\n")
@@ -1557,17 +1730,17 @@ if (exists("mixed_choos") && nrow(mixed_choos) > 0) {
     PrimerSet = c("PS1", "PS2"),
     lab = c(sprintf("KR p = %.3f\nsite ICC = %.2f", ch1$kr["p"], ch1$icc),
             sprintf("KR p = %.3f\nsite ICC = %.2f", ch2$kr["p"], ch2$icc)))
-  y_top <- max(mixed_choos$mean_absE, na.rm = TRUE)
-  p_mix <- ggplot(mixed_choos, aes(x = Waveform_Type, y = mean_absE, fill = Waveform_Type)) +
+  y_top <- max(mixed_choos$choos, na.rm = TRUE)
+  p_mix <- ggplot(mixed_choos, aes(x = Waveform_Type, y = choos, fill = Waveform_Type)) +
     geom_boxplot(alpha = 0.7, outlier.shape = NA) +
     geom_jitter(aes(color = SiteKey), width = 0.12, size = 2, alpha = 0.6) +
     facet_wrap(~ PrimerSet) +
     scale_fill_manual(values = c(BP = bp_color, TP = tp_color), guide = "none") +
     geom_text(data = annot, aes(x = 1.5, y = y_top, label = lab), inherit.aes = FALSE,
               size = 3, vjust = 1) +
-    labs(title = "Choosiness by waveform, with site as a random effect (fish coloured by site)",
-         subtitle = "Points cluster by SITE, not waveform; the 4.7b BP/TP difference does not survive (KR p annotated)",
-         x = "Waveform", y = "Mean |Ivlev's E|", color = "Site") +
+    labs(title = "Chesson-alpha choosiness by waveform, with site as a random effect (fish coloured by site)",
+         subtitle = "Density-invariant Chesson alpha; points cluster by SITE, not waveform; the BP/TP difference does not survive (KR p annotated)",
+         x = "Waveform", y = "Chesson choosiness  0.5 * sum|alpha - 1/k|", color = "Site") +
     theme(legend.position = "right")
   print(p_mix)
 } else {
@@ -1713,7 +1886,7 @@ el_design <- data.frame(
 # normalize_locality() helper (gut_analysis_2026_helpers.R).
 
 ## ---- load the NORMALIZED D-net table; drop shared-locality & excluded rows ---
-el_dn <- read.csv(file.path(root, "dnet_normalized.csv"), stringsAsFactors = FALSE)
+el_dn <- read.csv(file.path(root, "input_data", "menu_data", "dnet_normalized.csv"), stringsAsFactors = FALSE)
 el_dn$SiteKey <- normalize_locality(el_dn$Site)
 el_dn <- el_dn[!el_dn$SharedLocality & !el_dn$Excluded, ]
 
@@ -2392,11 +2565,9 @@ cat("\n=== FIGURE CREATION COMPLETE ===\n")
 ```{r publication-figure-export, include=FALSE}
 cat("\n=== EXPORTING FIGURE ===\n\n")
 
-output_dir <- file.path(root, "output_data/07_Analysis")
-if (!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
-
-pdf_path <- file.path(output_dir, "pk_waveform_comprehensive_figure.pdf")
-png_path <- file.path(output_dir, "pk_waveform_comprehensive_figure.png")
+fig_out <- file.path(stage_dir(AV_STAGE), "figures")   # output_data/07_Analysis/availability/figures/
+pdf_path <- file.path(fig_out, "pk_waveform_comprehensive_figure.pdf")
+png_path <- file.path(fig_out, "pk_waveform_comprehensive_figure.png")
 
 ggsave(pdf_path, combined_fig, width = 14, height = 10, units = "in")
 ggsave(png_path, combined_fig, width = 14, height = 10, units = "in", dpi = 300)

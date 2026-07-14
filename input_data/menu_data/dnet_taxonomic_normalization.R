@@ -11,10 +11,15 @@
 # worst-sorted site"), group-by-group -- NOT everything to order.
 # ---------------------------------------------------------------------
 
-suppressPackageStartupMessages({library(vegan)})
+suppressPackageStartupMessages({library(vegan); library(readxl)})
 options(width = 200, stringsAsFactors = FALSE)
 
-SRC <- "input_data/menu_data/Copy of inverts_gabon_send_Ray.csv"
+# Source updated 2026-07-13 to the EB-confirmed workbook. It has ONE SHEET PER
+# CREEK (Iboundji, Mengono, Apassa, Bambomo, Bale) and columns
+# Site / Vial # / Order/Class / Family / Individual Count / ... The loader
+# (STEP 1) flattens it into the same 7-column internal table the rest of this
+# script already expects, so the auditable rule block below is unchanged.
+SRC <- "input_data/menu_data/FINAL_inverts_ID_GABON.xlsx"
 OUT <- "input_data/menu_data/dnet_normalized.csv"
 
 ## Toggle: exclude non-informative / unresolved records from similarity metrics?
@@ -33,7 +38,8 @@ order_spelling <- c(
   "Annelidae"       = "Annelida",
   "Arachnidae"      = "Arachnida",
   "Clitellata"      = "Annelida",     # Clitellata (leeches/worms) -> Annelida
-  "unknown"         = "Unknown"       # normalize case so the whole non-informative group merges
+  "unknown"         = "Unknown",      # normalize case so the whole non-informative group merges
+  "Plectoptera"     = "Plecoptera"    # stonefly misspelling (Order cell), 2026-07 workbook
 )
 
 ## ---- (B) Records where the Order/Class cell actually holds a family or
@@ -81,16 +87,20 @@ order_level_family <- c("Ephemeroptera","Odonata","Trichoptera","Diptera",
 non_informative_family <- c("unknown","Unknown","?","","Partial Fragments",
   "Partial fragments","Diptera Pupae","pupa","Chronomidae Pupae",
   "Psychodidae Pupae","case","unknown beetle larve","Hydracarina",
-  "Arachnida","__PUPAE__","__UNRES__","__MITE__")
+  "Arachnida","__PUPAE__","__UNRES__","__MITE__",
+  # added 2026-07 workbook: additional pupae / non-taxon labels
+  "Pupae","Pupa (probably Diptera)","Terrestrial")
 
 ## ---- (G) Whole GROUPS (cleaned Order/Class) treated as NON-INFORMATIVE
 ##          and excluded from between-site similarity metrics -------------
 non_informative_group <- c("Unknown","unknown","Partial Fragments",
-  "Hydracarina","Arachnida","Amphibia")
-#  Excluded from metrics: truly unidentifiable, mites (per task), and the
-#  non-invertebrate Amphibia. Real animal groups identified only to a coarse
-#  rank (Annelida, Amphipoda, Mollusca, Decapoda) are KEPT as coarse NormTaxa
-#  -- their single-site occurrence is genuine signal, not a sorting artifact.
+  "Hydracarina","Arachnida","Amphibia","Lepidoptera")
+#  Excluded from metrics: truly unidentifiable, mites (per task), the
+#  non-invertebrate Amphibia, and terrestrial Lepidoptera (moths; D-net bycatch,
+#  Family="Unknown" -- FLAGGED for review, toggle here if aquatic Lepidoptera are
+#  intended to be retained). Real aquatic groups identified only to a coarse rank
+#  (Annelida, Amphipoda, Mollusca, Decapoda, Megaloptera) are KEPT as coarse
+#  NormTaxa -- their single-site occurrence is genuine signal, not a sorting artifact.
 
 ## ---- (H) Manual overrides for group target resolution (rarely needed).
 ##          Algorithm decides family-vs-order automatically (see step 5);
@@ -104,11 +114,49 @@ tr <- function(x){ x <- gsub(" "," ",x); x <- trimws(x); gsub("[[:space:]]+"," 
 # =====================================================================
 # STEP 1 -- Load, strip BOM, trim, coerce Count, drop bad rows
 # =====================================================================
-raw <- read.csv(SRC, header = TRUE, check.names = FALSE, fileEncoding = "UTF-8-BOM",
-                colClasses = "character")
-# keep only the 7 real columns (ignore trailing blank/unnamed cols)
-raw <- raw[, 1:7]
-names(raw) <- c("Vial","Order","Family","Count","river","locality","BOX")
+# ---- read the per-creek workbook and flatten to the 7-column internal table ----
+# Sheet name -> creek (robust to the accented "Bale" sheet). The `Site` cell holds
+# "<field name> (<locality code>)"; Bale carries no code, so its coordinate code
+# 2019-026 is assigned by default (per site_coordinates.csv).
+sheet_creek <- function(sh) {
+  if (grepl("^Iboundji", sh)) return("Iboundji")
+  if (grepl("^Mengono",  sh)) return("Mengono")
+  if (grepl("^Apassa",   sh)) return("Apassa")
+  if (grepl("^Bambomo",  sh)) return("Bambomo")
+  if (grepl("^Bal",      sh)) return("Bale")     # matches "Bale"/"Bale"(accented)
+  sub("-.*$", "", sh)
+}
+site_default_loc <- c(Bale = "2019-026")
+
+raw <- do.call(rbind, lapply(excel_sheets(SRC), function(sh) {
+  x <- suppressMessages(readxl::read_excel(SRC, sheet = sh, col_types = "text"))
+  names(x) <- make.names(names(x))
+  creek <- sheet_creek(sh)
+  loc <- ifelse(grepl("\\(", x$Site), sub(".*\\(([^)]*)\\).*", "\\1", x$Site), NA)
+  if (creek %in% names(site_default_loc))
+    loc[is.na(loc)] <- site_default_loc[[creek]]
+  data.frame(
+    Vial     = x$Vial..,
+    Order    = x$Order.Class,
+    Family   = x$Family,
+    Count    = x$Individual.Count,
+    river    = creek,
+    locality = loc,
+    BOX      = if ("physical.location" %in% names(x)) x$physical.location else NA_character_,
+    stringsAsFactors = FALSE)
+}))
+
+# Shared-locality vials: a vial number appearing under >1 creek is an ambiguous /
+# shared sample (in the prior data this was the "Iboundji + Mengono [shared]"
+# vial). Re-encode river/locality so STEP 2's shared-locality detection excludes
+# it from per-site metrics, exactly as before. Vials reused across the two Apassa
+# hauls (same creek, codes 2019-018 vs 2019-021) are NOT shared and are kept.
+.vcreek <- tapply(raw$river, raw$Vial, function(r) length(unique(r)))
+for (v in names(.vcreek)[.vcreek > 1]) {
+  idx <- which(raw$Vial == v)
+  raw$river[idx]    <- paste(sort(unique(raw$river[idx])),    collapse = " + ")
+  raw$locality[idx] <- paste(sort(unique(raw$locality[idx])), collapse = " & ")
+}
 
 n_start <- nrow(raw)
 for (col in c("Vial","Order","Family","river","locality","BOX")) raw[[col]] <- tr(raw[[col]])
@@ -268,7 +316,8 @@ d$NormTaxon <- NA_character_
 d$ResolutionLevel <- NA_character_
 d$excluded <- FALSE
 
-class_level <- c(Annelida="class", Mollusca="class", Amphipoda="order")
+class_level <- c(Annelida="class", Mollusca="class", Amphipoda="order",
+                 Decapoda="order", Megaloptera="order")
 
 for (i in seq_len(nrow(d))) {
   o <- d$Order[i]

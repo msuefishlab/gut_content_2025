@@ -3,3 +3,5 @@ input_data*
 *.sif
 *.Rhistory
 code/07_Analysis/old/*
+
+.claude/settings.local.json
